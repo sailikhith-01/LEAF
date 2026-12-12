@@ -1,5 +1,10 @@
-from .clap_detector import wait_for_clap
-from .stt import listen_once
-from .tts import speak
+from .stt import calibrate_mic, listen_once, listen_with_status
+from .tts import speak, stop_speaking
 
-__all__ = ["wait_for_clap", "listen_once", "speak"]
+__all__ = [
+    "calibrate_mic",
+    "listen_once",
+    "listen_with_status",
+    "speak",
+    "stop_speaking",
+]
