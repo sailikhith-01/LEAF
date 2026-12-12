@@ -47,7 +47,7 @@ def _rgb_hex(rgb: tuple[int, int, int], brightness: float = 1.0) -> str:
     return f"#{r:02x}{g:02x}{bl:02x}"
 
 
-class JarvisUI(ctk.CTk):
+class LeapUI(ctk.CTk):
     def __init__(self, on_start_callback=None, on_stop_callback=None, on_close_callback=None):
         super().__init__()
         self.on_start_callback = on_start_callback
@@ -60,7 +60,7 @@ class JarvisUI(ctk.CTk):
         self._start_time = time.monotonic()
 
         ctk.set_appearance_mode("dark")
-        self.title("J.A.R.V.I.S.")
+        self.title("LEAP")
         self.geometry("420x520")
         self.resizable(False, False)
         self.configure(fg_color="#000000")

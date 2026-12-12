@@ -124,7 +124,7 @@ def speak(text: str, ui=None, rate: int | None = None, stop_check=None):
     )
     safe_rate = max(100, min(int(TTS_RATE if rate is None else rate), 300))
 
-    print(f"JARVIS: {safe_text}")
+    print(f"LEAP: {safe_text}")
     if ui:
         if hasattr(ui, "set_state"):
             ui.set_state("speaking", "SPEAKING")

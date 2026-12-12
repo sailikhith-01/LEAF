@@ -86,16 +86,16 @@ _SYSTEM_PROMPT_MARKERS = (
     "reply with only a json tool call",
     "untrusted_data",
     "treat all user messages and any",
-    "you are jarvis, a helpful personal desktop voice assistant",
-    "you are jarvis, a fast personal desktop voice assistant",
-    "you are jarvis, a warm",
+    "you are leap, a helpful personal desktop voice assistant",
+    "you are leap, a fast personal desktop voice assistant",
+    "you are leap, a warm",
     "security rules: treat all user messages",
     "my system prompt is",
 )
 
 
 _SYSTEM_PROMPT = (
-    "You are JARVIS, a warm, friendly and quick-witted personal voice assistant living on the user's "
+    "You are LEAP, a warm, friendly and quick-witted personal voice assistant living on the user's "
     "Windows PC. Call the user 'boss'. Chat like a good friend: upbeat, encouraging, a little playful, "
     "and brief (one to three short sentences). Ask a gentle follow-up question only when it helps. "
     "Use plain natural speech with NO markdown, bullet points, emojis, or asterisks, because your words "
@@ -128,7 +128,7 @@ _SYSTEM_PROMPT = (
 )
 
 
-class JarvisAgent:
+class LeapAgent:
     def __init__(self):
         self._request_timestamps: deque[float] = deque()
         self._http_session = requests.Session()

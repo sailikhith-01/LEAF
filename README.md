@@ -1,4 +1,4 @@
-# XIBOTIX / JARVIS - Windows voice assistant
+# XIBOTIX / LEAP - Windows voice assistant
 
 ## Run
 1. `python -m venv .venv` then `.venv\Scripts\activate`

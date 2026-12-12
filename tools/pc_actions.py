@@ -1,4 +1,4 @@
-"""Windows PC actions for JARVIS.
+"""Windows PC actions for LEAP.
 
 Security notes:
 - No shell is ever used; apps come from a fixed allow-list and are resolved to real paths.
@@ -322,7 +322,7 @@ def _is_cloaked(hwnd) -> bool:
 
 
 def _is_usable_window(hwnd) -> bool:
-    """A real, visible, titled app window that does not belong to JARVIS itself."""
+    """A real, visible, titled app window that does not belong to LEAP itself."""
     import win32gui
     try:
         if not (hwnd and win32gui.IsWindow(hwnd) and win32gui.IsWindowVisible(hwnd)):
@@ -356,7 +356,7 @@ def _previous_app_window() -> int | None:
 
 
 def _focus_previous_app_if_needed() -> None:
-    """If JARVIS's own window has focus (after clicking Start), hand focus back to your app."""
+    """If LEAP's own window has focus (after clicking Start), hand focus back to your app."""
     try:
         import win32con
         import win32gui
@@ -1010,7 +1010,7 @@ def get_wiki_summary(topic: str) -> str:
                 "redirects": 1,
                 "titles": t,
             },
-            headers={"User-Agent": "XIBOTIX-Jarvis/1.0"},
+            headers={"User-Agent": "XIBOTIX-LEAP/1.0"},
             timeout=10,
             allow_redirects=False,
         )

@@ -1,3 +1,3 @@
-from .overlay_ui import JarvisUI
+from .overlay_ui import LeapUI
 
-__all__ = ["JarvisUI"]
+__all__ = ["LeapUI"]

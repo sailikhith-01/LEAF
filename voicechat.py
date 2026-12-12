@@ -1,10 +1,10 @@
 import threading
 import time
 
-from agent.brain import JarvisAgent
+from agent.brain import LeapAgent
 from audio import calibrate_mic, listen_with_status, speak, stop_speaking
 from tools import cancel_all_timers
-from ui.overlay_ui import JarvisUI
+from ui.overlay_ui import LeapUI
 
 _SLEEP_COMMANDS = {
     "go to sleep", "exit", "bye", "goodbye", "sleep", "standby", "stand by",
@@ -12,7 +12,7 @@ _SLEEP_COMMANDS = {
 }
 
 
-def _speak_pending_notifications(agent: JarvisAgent, ui: JarvisUI, stop_check) -> None:
+def _speak_pending_notifications(agent: LeapAgent, ui: LeapUI, stop_check) -> None:
     """Announce timers that finished since the last check."""
     try:
         notes = agent.pop_notifications()
@@ -25,8 +25,8 @@ def _speak_pending_notifications(agent: JarvisAgent, ui: JarvisUI, stop_check) -
 
 
 def run_active_session(
-    agent: JarvisAgent,
-    ui: JarvisUI,
+    agent: LeapAgent,
+    ui: LeapUI,
     active_event: threading.Event,
     exit_event: threading.Event,
 ) -> None:
@@ -83,12 +83,12 @@ def run_active_session(
 
 
 def agent_loop(
-    ui: JarvisUI,
+    ui: LeapUI,
     active_event: threading.Event,
     exit_event: threading.Event,
 ) -> None:
     """Background worker managing Start/Stop continuous voice sessions."""
-    agent = JarvisAgent()
+    agent = LeapAgent()
     try:
         while not exit_event.is_set():
             if not active_event.wait(timeout=0.1):
@@ -126,7 +126,7 @@ def main() -> None:
         stop_speaking()
         cancel_all_timers()
 
-    ui = JarvisUI(
+    ui = LeapUI(
         on_start_callback=on_start,
         on_stop_callback=on_stop,
         on_close_callback=on_close,

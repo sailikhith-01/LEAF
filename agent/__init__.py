@@ -1,3 +1,3 @@
-from .brain import JarvisAgent
+from .brain import LeapAgent
 
-__all__ = ["JarvisAgent"]
+__all__ = ["LeapAgent"]

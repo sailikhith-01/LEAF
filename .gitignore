@@ -8,3 +8,4 @@ venv/
 *.log
 *.key
 *.pem
+SECURITY_AUDIT_REPORT.md
