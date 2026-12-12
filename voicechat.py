@@ -1,10 +1,10 @@
 import threading
 import time
 
-from agent.brain import LeapAgent
+from agent.brain import LeafAgent
 from audio import calibrate_mic, listen_with_status, speak, stop_speaking
 from tools import cancel_all_timers
-from ui.overlay_ui import LeapUI
+from ui.overlay_ui import LeafUI
 
 _SLEEP_COMMANDS = {
     "go to sleep", "exit", "bye", "goodbye", "sleep", "standby", "stand by",
@@ -12,7 +12,7 @@ _SLEEP_COMMANDS = {
 }
 
 
-def _speak_pending_notifications(agent: LeapAgent, ui: LeapUI, stop_check) -> None:
+def _speak_pending_notifications(agent: LeafAgent, ui: LeafUI, stop_check) -> None:
     """Announce timers that finished since the last check."""
     try:
         notes = agent.pop_notifications()
@@ -25,8 +25,8 @@ def _speak_pending_notifications(agent: LeapAgent, ui: LeapUI, stop_check) -> No
 
 
 def run_active_session(
-    agent: LeapAgent,
-    ui: LeapUI,
+    agent: LeafAgent,
+    ui: LeafUI,
     active_event: threading.Event,
     exit_event: threading.Event,
 ) -> None:
@@ -37,7 +37,7 @@ def run_active_session(
     if stop_check():
         return
 
-    speak("Online and ready, boss.", ui, stop_check=stop_check)
+    speak("LEAF is online and ready, boss.", ui, stop_check=stop_check)
     time.sleep(0.15)
 
     consecutive_misses = 0
@@ -83,12 +83,12 @@ def run_active_session(
 
 
 def agent_loop(
-    ui: LeapUI,
+    ui: LeafUI,
     active_event: threading.Event,
     exit_event: threading.Event,
 ) -> None:
     """Background worker managing Start/Stop continuous voice sessions."""
-    agent = LeapAgent()
+    agent = LeafAgent()
     try:
         while not exit_event.is_set():
             if not active_event.wait(timeout=0.1):
@@ -126,7 +126,7 @@ def main() -> None:
         stop_speaking()
         cancel_all_timers()
 
-    ui = LeapUI(
+    ui = LeafUI(
         on_start_callback=on_start,
         on_stop_callback=on_stop,
         on_close_callback=on_close,

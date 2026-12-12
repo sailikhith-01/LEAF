@@ -3,7 +3,7 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from agent.brain import LeapAgent
+from agent.brain import LeafAgent
 import audio.stt as stt_mod
 import audio.tts as tts_mod
 from config import (
@@ -23,7 +23,7 @@ from tools.pc_actions import (
     press_key,
     type_text,
 )
-from ui.overlay_ui import LeapUI
+from ui.overlay_ui import LeafUI
 import voicechat
 
 
@@ -64,7 +64,7 @@ class TestPCActionToolsAndAgent(unittest.TestCase):
             mock_combo.assert_called_once_with([0x11, ord("T")])
 
     def test_agent_dispatches_open_new_tab(self):
-        agent = LeapAgent()
+        agent = LeafAgent()
         with patch("agent.brain.OPENROUTER_API_KEY", "test-key"), \
              patch("agent.brain.requests.Session.post") as mock_post, \
              patch("agent.brain.open_new_tab", return_value="Opened a new tab in Chrome.") as mock_tab:
@@ -78,7 +78,7 @@ class TestPCActionToolsAndAgent(unittest.TestCase):
             mock_tab.assert_called_once_with("")
 
     def test_agent_closes_brave_directly(self):
-        agent = LeapAgent()
+        agent = LeafAgent()
         with patch("agent.brain.OPENROUTER_API_KEY", "test-key"), \
              patch("agent.brain.requests.Session.post") as mock_post, \
              patch("agent.brain.close_app", return_value="Closed brave.") as mock_close:
@@ -149,7 +149,7 @@ class TestPCActionToolsAndAgent(unittest.TestCase):
             self.assertEqual(minimize_app("notepad"), "Couldn't find an open window for notepad.")
 
     def test_agent_dispatches_minimize_and_maximize(self):
-        agent = LeapAgent()
+        agent = LeafAgent()
         with patch("agent.brain.OPENROUTER_API_KEY", "test-key"), \
              patch("agent.brain.requests.Session.post") as mock_post, \
              patch("agent.brain.minimize_app", return_value="Minimized the current window.") as mock_min, \
@@ -178,7 +178,7 @@ class TestPCActionToolsAndAgent(unittest.TestCase):
         self.assertEqual(type_text("\n\r\t", delay_sec=0), "No printable text provided to type.")
 
     def test_agent_executes_type_text_and_uses_compact_history(self):
-        agent = LeapAgent()
+        agent = LeafAgent()
         with patch("agent.brain.OPENROUTER_API_KEY", "test-key"), \
              patch("agent.brain.requests.Session.post") as mock_post, \
              patch("agent.brain.type_text", return_value="Typed the text into the active window.") as mock_type:
@@ -295,7 +295,7 @@ class TestLatencyAndSessionLifecycleFixes(unittest.TestCase):
              patch("voicechat.time.sleep"):
             voicechat.run_active_session(mock_agent, ui, active_event, exit_event)
 
-        self.assertIn("Online and ready, boss.", spoken)
+        self.assertIn("LEAF is online and ready, boss.", spoken)
         self.assertIn("I'm still listening, boss.", spoken)
         self.assertIn("The time is 11:55 PM.", spoken)
 
@@ -305,7 +305,7 @@ class TestLatencyAndSessionLifecycleFixes(unittest.TestCase):
         started = []
         stopped = []
         closed = []
-        ui = LeapUI(
+        ui = LeafUI(
             on_start_callback=lambda: started.append(True),
             on_stop_callback=lambda: stopped.append(True),
             on_close_callback=lambda: closed.append(True),

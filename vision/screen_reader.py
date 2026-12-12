@@ -42,7 +42,7 @@ def capture_screen_base64(max_width: int = 1280) -> str:
 
 
 def save_screenshot() -> str:
-    """Save a full-resolution screenshot into the Pictures/XIBOTIX_Screenshots folder."""
+    """Save a full-resolution screenshot into the Pictures/LEAP_Screenshots folder."""
     try:
         os.makedirs(SCREENSHOT_DIR, exist_ok=True)
         path = os.path.join(SCREENSHOT_DIR, datetime.now().strftime("screenshot_%Y%m%d_%H%M%S.png"))

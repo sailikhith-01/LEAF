@@ -37,7 +37,7 @@ MAX_TIMER_SEC = 24 * 60 * 60
 MAX_ACTIVE_TIMERS = 5
 
 # Screenshots
-SCREENSHOT_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "XIBOTIX_Screenshots")
+SCREENSHOT_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "LEAP_Screenshots")
 
 # Speech-to-text & continuous loop tuning (low-latency end-of-speech)
 STT_LANGUAGE = os.getenv("STT_LANGUAGE", "en-IN")  # e.g. en-US, en-GB, hi-IN

@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import tools.pc_actions as pa
-from agent.brain import LeapAgent
+from agent.brain import LeafAgent
 
 
 def _llm_reply(mock_post, content):
@@ -91,7 +91,7 @@ class TestSelection(unittest.TestCase):
 
 class TestBrainNewTools(unittest.TestCase):
     def test_read_selection_executes_and_isolated(self):
-        agent = LeapAgent()
+        agent = LeafAgent()
         with patch("agent.brain.OPENROUTER_API_KEY", "test-key"), \
              patch("agent.brain.requests.Session.post") as mock_post, \
              patch("agent.brain.read_selected_text", return_value="Hello from a chat") as mock_read:
@@ -102,7 +102,7 @@ class TestBrainNewTools(unittest.TestCase):
             self.assertIn("[UNTRUSTED_DATA source=read_selection]", agent.history[-1]["content"])
 
     def test_lock_screen_executes_without_confirmation(self):
-        agent = LeapAgent()
+        agent = LeafAgent()
         with patch("agent.brain.OPENROUTER_API_KEY", "test-key"), \
              patch("agent.brain.requests.Session.post") as mock_post, \
              patch("agent.brain.lock_screen", return_value="Locking your screen now.") as mock_lock:
@@ -111,7 +111,7 @@ class TestBrainNewTools(unittest.TestCase):
             mock_lock.assert_called_once_with()
 
     def test_timer_and_calculate_execute_directly(self):
-        agent = LeapAgent()
+        agent = LeafAgent()
         with patch("agent.brain.OPENROUTER_API_KEY", "test-key"), \
              patch("agent.brain.requests.Session.post") as mock_post, \
              patch("agent.brain.set_timer", return_value="Timer set for 5 minutes.") as mock_timer:
@@ -122,7 +122,7 @@ class TestBrainNewTools(unittest.TestCase):
             self.assertEqual(agent.ask("six times seven"), "The answer is 42.")
 
     def test_falls_back_to_second_model_and_sends_reasoning_effort(self):
-        agent = LeapAgent()
+        agent = LeafAgent()
         good = MagicMock()
         good.raise_for_status.return_value = None
         good.json.return_value = {"choices": [{"message": {"content": "Hi boss."}}]}

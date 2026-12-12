@@ -1,4 +1,4 @@
-# XIBOTIX / LEAP - Windows voice assistant
+# LEAF - Windows voice assistant
 
 ## Run
 1. `python -m venv .venv` then `.venv\Scripts\activate`
