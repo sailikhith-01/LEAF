@@ -1,36 +1,93 @@
-# LEAF - Windows voice assistant
+# LEAF (project folder: LEAP)
 
-## Run
-1. `python -m venv .venv` then `.venv\Scripts\activate`
-2. `pip install -r requirements.txt`  (if PyAudio fails: `pip install pipwin` then `pipwin install pyaudio`)
-3. Copy `.env.example` to `.env` and put your OpenRouter key in it
-4. Models: both chat and screen reading default to `meta/muse-ember-1.1:free` (free on OpenRouter only until Dec 15, 2026), with `openrouter/free` as automatic fallback. Change `CHAT_MODEL`, `VISION_MODEL`, `FALLBACK_MODEL` in `.env`.
-5. `python voicechat.py`  (or `python main.py`)
-6. Click the orb or the Start button. Click again to stop.
-7. Tests: `python -m unittest discover -s tests -t .`
+ 
 
-## Things you can say
-- Chat: "how's it going", "tell me a story", "explain recursion simply"
-- Apps: "open chrome", "close brave browser", "close notepad", "minimize this", "maximize spotify", "restore calculator"
-- Typing: "type hello how are you", then "press enter"
-- Reading: "read my screen", "read my selected message" (highlight text in any app first)
-- Info: "what time is it", "today's date", "battery level", "wikipedia black holes", "calculate 12 times 7"
-- Media: "volume up", "mute", "pause", "next track"
-- Extras: "set a timer for 10 minutes", "take a screenshot", "lock my pc", "search youtube lofi", "tell me a joke"
-- Sleep: "go to sleep" / "bye"
+Voice-first Windows assistant: animated neon orb UI, OpenRouter LLM, safe PC automation, staged WhatsApp messages and calls.
 
-## Security design
-- API key lives only in `.env` (git-ignored); it is redacted from every spoken or printed reply.
-- HTTPS-only, host allow-listed (openrouter.ai), redirects disabled, request timeouts, rate limit.
-- Tool calls must be strict JSON from a fixed allow-list; unknown tools or extra keys are rejected.
-- Tool calls execute as soon as the assistant understands the requested action; there is no separate
-  spoken permission prompt. Existing tool allow-lists and argument validation still apply.
-- Apps: fixed allow-list, `shell=False`, resolved absolute paths. No PowerShell/cmd access.
-- Keys: only a small allow-list (enter, tab, arrows, ctrl+a/c/v/x/z/y/s/f...). No Alt+F4, no Win combos.
-- Screen, selected text, Wikipedia and file listings are wrapped as untrusted data so text inside them
-  cannot give the assistant orders. Passwords/tokens are redacted from what is read aloud.
-- Calculator is an AST whitelist (no eval).
+ 
 
-## Privacy note
-"Read screen" sends a screenshot to the OpenRouter vision model, and "read selection" keeps the text in the
-chat history sent to the chat model. Don't use them while sensitive things are on screen.
+## Setup (Windows)
+
+```
+
+python -m venv .venv
+
+.venv\Scripts\activate
+
+pip install -r requirements.txt
+
+copy .env.example .env                     (put your OpenRouter key in .env)
+
+copy contacts.example.json contacts.json   (your real contacts, +country-code numbers)
+
+copy routines.example.json routines.json   (optional: your own routines)
+
+python voicechat.py
+
+```
+
+If PyAudio fails: `pip install pipwin` then `pipwin install pyaudio`.
+
+ 
+
+## Tests
+
+```
+
+python -m unittest discover -s tests -t .
+
+python -m unittest tests.test_agent_tools -v
+
+python -m unittest tests.test_guardrails tests.test_personal_tools -v
+
+```
+
+Tests use a temp folder for logs, notes, reminders, routines and contacts, so your real data is never touched.
+
+ 
+
+## WhatsApp desktop shortcut
+
+```
+
+python send_wa_shortcut.py --create-shortcut
+
+```
+
+Creates `LEAF WhatsApp.lnk` on your Desktop (Ctrl+Alt+W). It asks who and what, opens a draft, shows it, and presses
+
+Enter only after you click Yes. CLI test: `python send_wa_shortcut.py --cli "Mom" "hi"`.
+
+ 
+
+## What to say
+
+- Apps/windows: "open chrome", "minimize this", "maximize spotify", "close notepad" (asks first)
+
+- Chats and calls: "open mom's chat", "message mom running late" (asks, then "send"), "video call mom" (asks, then "call"), "phone call dad" (asks)
+
+- Files: "find my resume", "open the second one", "open downloads", "list my documents", "read notes dot txt" (asks), "summarize report dot md" (asks), "create folder documents slash Trip Plans"
+
+- Reminders: "remind me to call the bank in 30 minutes", "remind me at 5 30 pm to submit the form", "what are my reminders", "cancel reminders"
+
+- Routines: "start study mode", "start my morning routine" (asks first), "what routines do I have"
+
+- Notes/clipboard/screen: "note: buy milk", "read my notes", "read my clipboard" (asks), "read my screen" (asks)
+
+- Misc: "set a timer for 10 minutes", "how's my battery", "volume up", "calculate 12 times 7", "lock my pc" (asks), "go to sleep"
+
+ 
+
+## Your files and where they live (all git-ignored)
+
+`.env`, `SECURITY.md`, `logs/actions.jsonl`, `notes.txt`, `reminders.json`, `contacts.json`, `routines.json`
+
+ 
+
+## Privacy
+
+Reading the screen, clipboard, selected text or a file sends that text to the model, so those always ask first.
+
+Free model endpoints may log prompts. See SECURITY.md for the full policy.
+
+ 

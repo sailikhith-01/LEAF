@@ -1,148 +1,343 @@
 import threading
+
 import time
 
+ 
+
 from agent.brain import LeafAgent
+
 from audio import calibrate_mic, listen_with_status, speak, stop_speaking
-from tools import cancel_all_timers
+
+from config import CONFIRM_LISTEN_LIMIT_SEC, CONFIRM_MAX_RETRIES
+
+from tools.reminders import restore_reminders
+
 from ui.overlay_ui import LeafUI
 
+ 
+
 _SLEEP_COMMANDS = {
+
     "go to sleep", "exit", "bye", "goodbye", "sleep", "standby", "stand by",
+
     "stop listening", "that's all", "thats all",
+
 }
 
+ 
+
+ 
 
 def _speak_pending_notifications(agent: LeafAgent, ui: LeafUI, stop_check) -> None:
+
     """Announce timers that finished since the last check."""
+
     try:
+
         notes = agent.pop_notifications()
+
     except Exception:
+
         return
+
     for note in notes or []:
+
         if stop_check():
+
             return
+
         speak(note, ui, stop_check=stop_check)
 
+ 
+
+ 
 
 def run_active_session(
+
     agent: LeafAgent,
+
     ui: LeafUI,
+
     active_event: threading.Event,
+
     exit_event: threading.Event,
+
 ) -> None:
+
     """Run one continuous Start->Stop voice session until stopped or sleep-commanded."""
+
     stop_check = lambda: (not active_event.is_set()) or exit_event.is_set()
 
+ 
+
     calibrate_mic()
+
     if stop_check():
+
         return
 
-    speak("LEAF is online and ready, boss.", ui, stop_check=stop_check)
+ 
+
+    speak("Online and ready, boss.", ui, stop_check=stop_check)
+
     time.sleep(0.15)
 
+ 
+
     consecutive_misses = 0
+
+    confirm_misses = 0
+
     while not stop_check():
+
         _speak_pending_notifications(agent, ui, stop_check)
+
         if stop_check():
+
             break
 
-        query, status = listen_with_status(ui, stop_check=stop_check)
+ 
+
+        if agent.has_pending_action:
+
+            # Short-utterance mode: we only expect "yes" / "no" / "send" / "cancel".
+
+            query, status = listen_with_status(
+
+                ui, phrase_time_limit=CONFIRM_LISTEN_LIMIT_SEC, stop_check=stop_check
+
+            )
+
+        else:
+
+            confirm_misses = 0
+
+            query, status = listen_with_status(ui, stop_check=stop_check)
+
         if status == "stopped" or stop_check():
+
             break
+
+ 
 
         if status in {"mic_error", "api_error"}:
+
             msg = (
+
                 "Microphone isn't available right now, boss."
+
                 if status == "mic_error"
+
                 else "Speech service isn't reachable right now, boss."
+
             )
+
             speak(msg, ui, stop_check=stop_check)
+
             active_event.clear()
+
             ui.set_running(False)
+
             break
+
+ 
 
         if not query or status in {"timeout", "unrecognized"}:
+
             consecutive_misses += 1
-            if consecutive_misses == 2:
+
+            if agent.has_pending_action:
+
+                confirm_misses += 1
+
+                if confirm_misses > CONFIRM_MAX_RETRIES:
+
+                    agent.cancel_pending("no spoken answer")
+
+                    confirm_misses = 0
+
+                    speak("I didn't hear a yes or no, so I cancelled that, boss.", ui, stop_check=stop_check)
+
+                else:
+
+                    speak("Please say yes or no.", ui, stop_check=stop_check)
+
+            elif consecutive_misses == 2:
+
                 speak("I'm still listening, boss.", ui, stop_check=stop_check)
+
             continue
 
+ 
+
         consecutive_misses = 0
+
+        confirm_misses = 0
+
         if query.strip() in _SLEEP_COMMANDS:
+
+            if agent.has_pending_action:
+
+                agent.cancel_pending("going to standby")
+
             speak("Going back to standby, boss.", ui, stop_check=stop_check)
+
             active_event.clear()
+
             ui.set_running(False)
+
             break
+
+ 
 
         ui.set_state("thinking", "THINKING")
+
         response = agent.ask(query)
+
         if stop_check():
+
             break
+
         speak(response, ui, stop_check=stop_check)
+
         time.sleep(0.1)
 
+ 
+
+ 
 
 def agent_loop(
+
+    agent: LeafAgent,
+
     ui: LeafUI,
+
     active_event: threading.Event,
+
     exit_event: threading.Event,
+
 ) -> None:
+
     """Background worker managing Start/Stop continuous voice sessions."""
-    agent = LeafAgent()
+
     try:
+
         while not exit_event.is_set():
+
             if not active_event.wait(timeout=0.1):
+
                 continue
+
             if exit_event.is_set():
+
                 break
+
             try:
+
                 run_active_session(agent, ui, active_event, exit_event)
+
             except Exception as exc:
+
                 print(f"Session error: {type(exc).__name__}")
+
                 active_event.clear()
+
                 ui.set_running(False)
+
                 ui.set_state("idle", "ERROR — Click to Start")
+
             finally:
+
+                if agent.has_pending_action:
+
+                    agent.cancel_pending("session ended")
+
                 if not active_event.is_set() and not exit_event.is_set():
+
                     ui.set_running(False)
+
     finally:
+
         agent.close()
 
+ 
+
+ 
 
 def main() -> None:
+
     active_event = threading.Event()
+
     exit_event = threading.Event()
 
+    agent = LeafAgent()
+
+    try:
+
+        restore_reminders()  # re-arm saved reminders; missed ones are announced at the first Start
+
+    except Exception as exc:
+
+        print(f"Reminder restore skipped: {type(exc).__name__}")
+
+ 
+
     def on_start() -> None:
+
         active_event.set()
 
+ 
+
     def on_stop() -> None:
+
         active_event.clear()
+
         stop_speaking()
+
+        agent.request_cancel()  # abort an in-flight model request so Stop feels instant
+
+ 
 
     def on_close() -> None:
+
         active_event.clear()
+
         exit_event.set()
+
         stop_speaking()
-        cancel_all_timers()
+
+        agent.request_cancel()
+
+ 
 
     ui = LeafUI(
-        on_start_callback=on_start,
-        on_stop_callback=on_stop,
-        on_close_callback=on_close,
-    )
-    worker = threading.Thread(
-        target=agent_loop,
-        args=(ui, active_event, exit_event),
-        daemon=True,
-    )
-    worker.start()
-    try:
-        ui.mainloop()
-    finally:
-        on_close()
-        worker.join(timeout=1.0)
 
+        on_start_callback=on_start,
+
+        on_stop_callback=on_stop,
+
+        on_close_callback=on_close,
+
+    )
+
+    worker = threading.Thread(
+
+        target=agent_loop,
+
+        args=(agent, ui, active_event, exit_event),
+
+        daemon=True,
+
+    )
+
+    worker.start()
+
+    ui.mainloop()
+
+ 
+
+ 
 
 if __name__ == "__main__":
+
     main()

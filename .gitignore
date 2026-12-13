@@ -1,11 +1,37 @@
+# secrets & private data
+
 .env
-.env.*
+
+SECURITY.md
+
+logs/
+
+contacts.json
+
+contacts.local.json
+
+notes.txt
+
+ 
+
+# python
+
 __pycache__/
-*.py[cod]
-.pytest_cache/
+
+*.pyc
+
 .venv/
+
 venv/
-*.log
-*.key
-*.pem
-SECURITY_AUDIT_REPORT.md
+
+ 
+
+# personal data created at runtime
+
+reminders.json
+
+reminders.json.tmp
+
+routines.json
+
+ 

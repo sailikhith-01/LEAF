@@ -1,126 +1,87 @@
-# Security Audit Report — LEAP (LEAF Voice Assistant)
+# LEAF security notes (kept out of Git on purpose - see .gitignore)
 
-**Audit Date:** 2026-12-10  
-**Target Workspace:** `.`
-**Scope:** Full source code, configuration, dependencies, LLM integration, tool execution, vision pipeline, audio I/O, and desktop UI.
+ 
 
----
+## Risk tiers (tools/guardrails.py)
 
-## 1. Project Architecture Overview
+| Tier | Tools | Confirmation |
 
-LEAP is a local Windows desktop voice-activated AI assistant (`LEAF`) built in Python (`3.14.7`) with a `customtkinter` UI and OpenRouter LLM/vision integration:
+|---|---|---|
 
-- **Entrypoint & Event Loop ([voicechat.py](./voicechat.py)):** Launches `LeafUI` on the main thread and `agent_loop` on a daemon background thread. `wait_for_clap` blocks on the microphone stream until a sharp transient impulse is detected, then `listen_once` records up to two voice turns per wake cycle, sends transcribed text to `LeafAgent.ask()`, and outputs responses via `speak()` and the GUI chat box.
-- **UI Layer ([ui/overlay_ui.py](./ui/overlay_ui.py)):** Always-on-top `customtkinter.CTk` window (`LeafUI`) displaying status badges and a read-only chat transcript (`CTkTextbox`).
-- **Audio Pipeline ([audio/clap_detector.py](./audio/clap_detector.py), [audio/stt.py](./audio/stt.py), [audio/tts.py](./audio/tts.py)):**
-  - `wait_for_clap`: Monitors microphone amplitude/RMS via `sounddevice.InputStream` and `numpy`.
-  - `listen_once`: Captures speech via `SpeechRecognition` (`sr.Microphone`) and transcribes using Google Web Speech (`recognizer.recognize_google`).
-  - `speak`: Speaks responses locally using `pyttsx3` protected by `_tts_lock`.
-- **LLM Agent Core ([agent/brain.py](./agent/brain.py), [security.py](./security.py)):** `LeafAgent` maintains conversation history, calls OpenRouter (`OPENROUTER_CHAT_URL`), parses JSON tool-call responses (`{"tool": ..., "arg": ...}`), enforces confirmation and validation gates, and dispatches to local tools.
-- **Local Tools ([tools/pc_actions.py](./tools/pc_actions.py)):** Implements `open_app`, `web_search`, `get_time_now`, `get_wiki_summary`, `tell_joke`, and `list_desktop_files`.
-- **Vision Pipeline ([vision/screen_reader.py](./vision/screen_reader.py)):** Captures the primary monitor via `mss`, resizes with `Pillow`, base64-encodes a PNG data URL, and sends it to OpenRouter `VISION_MODEL` (`google/gemini-3-flash-preview`).
-- **Configuration & Packaging ([config.py](./config.py), [requirements.txt](./requirements.txt), [.gitignore](./.gitignore)):** Loads `OPENROUTER_API_KEY` from `.env` via `python-dotenv` and defines model/audio/security settings.
+| READ_ONLY | get_time, get_date, system_stats, read_screen, read_selection, read_clipboard, read_notes, list_desktop, find_files, list_folder, read_file, summarize_file, list_reminders, list_routines, wikipedia, calculate, joke | none, except the ones that send private text to a cloud model: read_screen, read_selection, read_clipboard, read_file, summarize_file (`CONFIRM_EXTRA_TOOLS`) |
 
-*Note on unused surface:* The application has no HTTP server, no database, and no multi-user web endpoints (SQL/NoSQL injection, web XSS/CSRF, and multi-tenant server session hijacking are not applicable in the current local desktop architecture).
+| LOW_RISK_UI | open_app, minimize/maximize/restore_app, open_url, search_google/youtube, open_file, open_folder, create_folder, add_note, set_timer, set_reminder, media_control, take_screenshot, whatsapp_open_chat | none |
 
----
+| HIGH_IMPACT | close_app, type_text, press_key, lock_screen, run_macro, whatsapp_stage, whatsapp_call, phone_call (+ internal whatsapp_send, whatsapp_call_start) | spoken "yes" every time |
 
-## 2. Security Audit Methodology
+ 
 
-1. **Full Static Inspection:** Read every source, configuration, test, and dependency file in the repository (`git ls-files` and untracked files; `.env` content was intentionally never read or printed).
-2. **Dependency & Library Inspection:** Verified installed package versions (`pip list`) and inspected third-party behavior (`wikipedia.wikipedia._wiki_request` and `API_URL`).
-3. **Threat Modeling (AI Agent + Desktop Backend):** Evaluated prompt injection (direct & indirect), tool-argument validation, privilege/execution boundaries, secret handling, network transport security (TLS, redirects, timeouts), privacy/data leakage, and resource exhaustion.
-4. **Controlled Local Attack Simulation:** Executed non-destructive mocked tests (`audit_baseline.py` in scratch and `unittest` cases) against the baseline code before fixes, then verified every scenario again after implementing fixes.
+## Hard boundaries
 
----
+- Apps: fixed allow-list (`SAFE_APP_SPECS`); `shell=False`; absolute executable paths. No PowerShell, cmd, regedit, Task Manager.
 
-## 3. Vulnerabilities Discovered & Severity Classification
+- Protected processes (svchost, csrss, winlogon, lsass, dwm, explorer.exe, taskmgr, python, cmd, powershell, ...) are never closed or targeted by window commands.
 
-| ID | Severity | Category | Vulnerability | Affected File(s) |
-|---|---|---|---|---|
-| **V-01** | **High** | AI Agent / Execution | Unconfirmed execution of sensitive local & cloud-exfiltrating tools (`read_screen`, `open_app`, `list_desktop`) | [agent/brain.py](./agent/brain.py), [vision/screen_reader.py](./vision/screen_reader.py) |
-| **V-02** | **High** | Backend / OS Execution | `subprocess.Popen(cmd, shell=True)` and unqualified executable resolution (CWD/`PATH` hijack risk) | [tools/pc_actions.py](./tools/pc_actions.py) |
-| **V-03** | **High** | AI Agent / Prompt Injection | Untrusted external tool outputs (`read_screen`, `wikipedia`, `list_desktop`) stored directly as `"role": "assistant"` in conversation history | [agent/brain.py](./agent/brain.py) |
-| **V-04** | **High** | Transport / Dependency | `wikipedia` library uses plaintext `http://en.wikipedia.org/w/api.php` with no `timeout` (MITM tampering + hanging thread DoS) | [tools/pc_actions.py](./tools/pc_actions.py) |
-| **V-05** | **Medium** | AI Agent / Input Validation | Missing JSON schema, key allowlist, and string type validation on LLM-supplied `tool` / `arg` (crashes with `AttributeError` on non-string `arg`) | [agent/brain.py](./agent/brain.py) |
-| **V-06** | **Medium** | Backend / URL Injection | `web_search` used `.replace(" ", "+")` without URL encoding (`quote_plus`) or engine allowlisting, enabling query-parameter/fragment injection | [tools/pc_actions.py](./tools/pc_actions.py) |
-| **V-07** | **Medium** | Data & Privacy / Error Handling | Raw exception details (`f"Sorry boss, I ran into an error: {e}"`, `Failed to open ...: {e}`), plus unredacted API keys/system prompt fragments in outputs | [agent/brain.py](./agent/brain.py), [tools/pc_actions.py](./tools/pc_actions.py), [audio/stt.py](./audio/stt.py), [audio/tts.py](./audio/tts.py) |
-| **V-08** | **Medium** | Data & Privacy | `list_desktop_files` exposed hidden/sensitive files (`.env`, `.pem`, `.key`, `desktop.ini`) to LLM history and TTS | [tools/pc_actions.py](./tools/pc_actions.py) |
-| **V-09** | **Medium** | AI Agent / Resource Limits | No input length cap, unbounded `self.history` growth, and no rate limiting on LLM/API calls | [agent/brain.py](./agent/brain.py), [config.py](./config.py) |
-| **V-10** | **Medium** | API / SSRF & Redirects | OpenRouter `requests.post` lacked HTTPS/host validation and `allow_redirects=False`; `CHAT_MODEL` in `config.py` was ignored in favor of hardcoded `"meta/muse-ember-1.1:free"` | [agent/brain.py](./agent/brain.py), [vision/screen_reader.py](./vision/screen_reader.py) |
-| **V-11** | **Low** | Audio / UI / Thread Safety | `wait_for_clap` did not honor `stop_event`; `LeafUI` lacked closed-window guards on `self.after(0, ...)`; `voicechat.py` matched `"exit"` by substring and lacked loop exception handling | [audio/clap_detector.py](./audio/clap_detector.py), [ui/overlay_ui.py](./ui/overlay_ui.py), [voicechat.py](./voicechat.py) |
-| **V-12** | **Low** | Infrastructure / Packaging | `requirements.txt` used unbounded `>=` dependencies; `.gitignore` only excluded `.env` (missing key/log/cache patterns) | [requirements.txt](./requirements.txt), [.gitignore](./.gitignore) |
-| **V-13** | **Informational** | Physical / Privacy | Unauthenticated acoustic wake (any loud sound or speaker playback triggers listening) and audio sent to Google's public Web Speech API via `recognize_google` | [audio/clap_detector.py](./audio/clap_detector.py), [audio/stt.py](./audio/stt.py) |
+- Keys: only `ALLOWED_KEY_COMBOS`. No Alt+F4, no Windows-key combos, no Ctrl+Alt+Del.
 
----
+- URLs: https only, public domain names only. Blocks localhost, IP addresses, embedded logins, odd ports, `.local`/`.internal`.
 
-## 4. Evidence & Exploitation Scenarios
+- Files: only Downloads, Documents, Desktop and Pictures inside your profile (plus their OneDrive copies).
 
-- **V-01 (Unconfirmed `read_screen` / `open_app`):** In the baseline `LeafAgent.ask()`, if a user or indirect prompt injection induced `{"tool": "read_screen", "arg": "extract secrets"}`, `capture_screen_base64()` immediately screenshotted the primary monitor and transmitted it to OpenRouter without asking the user.
-- **V-02 (`shell=True` Execution):** [tools/pc_actions.py](./tools/pc_actions.py) called `subprocess.Popen(cmd, shell=True)` and resolved `"notepad.exe"` / `"code"` through `cmd.exe` and `PATH`/CWD lookup.
-- **V-03 (Indirect Prompt Injection Persistence):** Tool outputs from `read_screen` (arbitrary on-screen text) were appended directly as `{"role": "assistant", "content": tool_result}` in `self.history`, allowing malicious text on screen to impersonate prior assistant commitments on the next turn.
-- **V-04 (Plaintext Wikipedia HTTP):** Inspection of `wikipedia==1.4.0` confirmed `wikipedia.wikipedia.API_URL == "http://en.wikipedia.org/w/api.php"` and `requests.get(API_URL, params=params, headers=headers)` with no `timeout` parameter.
-- **V-05 (Type Confusion Crash):** Passing `{"tool": "open_app", "arg": ["calc"]}` crashed `app_name.lower()` and returned `"Sorry boss, I ran into an error: 'list' object has no attribute 'lower'"`.
-- **V-06 (URL Parameter Injection):** `web_search("hello&udm=14#frag", "google")` produced `https://www.google.com/search?q=hello&udm=14#frag` with unencoded `&` and `#`.
+  - Paths are resolved with symlinks/junctions followed, then checked to still be inside those folders. `..`, drive letters and UNC paths are rejected.
 
----
+  - No delete, move, rename or run. Text/code files open in Notepad (never executed); only documents, pictures, music and video use the default app.
 
-## 5. Fixes Implemented
+  - Programs, scripts, shortcuts and macro files (.exe .bat .cmd .ps1 .vbs .lnk .msi .dll .docm .xlsm ...) are never opened.
 
-1. **Centralized Security Utilities ([security.py](./security.py)):**
-   - Added `sanitize_text()` / `strip_control_chars()` to enforce string types, strip ASCII control characters, and enforce length bounds.
-   - Added `redact_secrets()` to mask `OPENROUTER_API_KEY` and common token patterns (`sk-or-v1-...`, `sk-...`, `Bearer ...`, `AIza...`, `ghp_...`).
-   - Added `validate_https_url()` requiring `https://` and host allowlisting (`ALLOWED_API_HOSTS = {"openrouter.ai"}`).
-   - Added `wrap_untrusted_content()` to fence external tool outputs inside `[UNTRUSTED_DATA source=...] ... [/UNTRUSTED_DATA]`.
-2. **Agent Hardening ([agent/brain.py](./agent/brain.py), [config.py](./config.py)):**
-   - Tool calls execute directly after the assistant understands the request; server-side tool allow-lists and argument validation remain in force.
-   - Validated tool JSON structure (`dict`, keys subset of `{"tool", "arg"}`, `tool` in `ALLOWED_TOOLS`, `arg` must be `str` within `MAX_TOOL_ARG_CHARS`).
-   - Isolated outputs of `UNTRUSTED_OUTPUT_TOOLS` (`read_screen`, `wikipedia`, `list_desktop`) under `"role": "user"` wrapped with `wrap_untrusted_content()`.
-   - Hardened system prompt against prompt injection and added `_sanitize_output()` to filter leaked system prompt markers and redact secrets.
-   - Added sliding-window rate limiting (`MAX_REQUESTS_PER_MINUTE = 20`), bounded `self.history` (`MAX_HISTORY_MESSAGES = 20`), capped input (`MAX_INPUT_CHARS = 500`), fixed model selection to use `CHAT_MODEL` from `config.py`, enforced `allow_redirects=False`, and sanitized error messages.
-3. **Tool Hardening ([tools/pc_actions.py](./tools/pc_actions.py)):**
-   - Replaced `shell=True` with `shell=False` and `_resolve_safe_executable()` (checking `%SystemRoot%\System32` / `%SystemRoot%` and sanitized `PATH` excluding `.`).
-   - Updated `web_search()` to validate `engine` against `{"google", "youtube"}` and encode queries with `urllib.parse.quote_plus`.
-   - Replaced `wikipedia.summary()` (which used plaintext `http://` without timeout) with direct HTTPS requests to `https://en.wikipedia.org/w/api.php` (`timeout=10`, `allow_redirects=False`).
-   - Filtered dotfiles, `desktop.ini`, `thumbs.db`, and sensitive extensions (`.env`, `.key`, `.pem`, `.pfx`, `.p12`, `.kdbx`, `.ppk`, `.secret`, `.credentials`, `.token`) in `list_desktop_files()`.
-4. **Vision Hardening ([vision/screen_reader.py](./vision/screen_reader.py)):**
-   - Enforced `validate_https_url`, `allow_redirects=False`, bounded `max_width` (`320..1920`), hardened the vision system prompt against on-screen prompt injection and credential transcription, sanitized errors, and redacted secrets.
-5. **Audio, UI, Loop, & Packaging ([audio/clap_detector.py](./audio/clap_detector.py), [audio/stt.py](./audio/stt.py), [audio/tts.py](./audio/tts.py), [ui/overlay_ui.py](./ui/overlay_ui.py), [voicechat.py](./voicechat.py), [.gitignore](./.gitignore), [requirements.txt](./requirements.txt)):**
-   - Added `stop_event` support and `np.isfinite` / `rms > 1e-9` guards in `wait_for_clap()`.
-   - Sanitized STT/TTS inputs and errors; added `_closed` and `TclError` guards to `LeafUI`; cleaned up imports, exact standby command matching, confirmation-turn extension, and top-level loop error handling in `voicechat.py`.
-   - Expanded `.gitignore` and added upper/lower dependency bounds in `requirements.txt`.
+  - `.env`, keys, certificates, password/credential/token/wallet/passport/aadhaar files are never listed, read or summarized.
 
----
+  - Summaries: the file text is wrapped as untrusted data and secrets are redacted before it is sent to the model.
 
-## 6. Security Tests Performed & Before-and-After Status
+- Routines: built-ins plus `routines.json`. Each step must be open_app (allow-listed app), open_url (public https), open_folder or open_file (allowed folders). Max 6 steps. Invalid routines are skipped whole and re-validated on every run.
 
-All controlled tests were executed locally using mocked HTTP/OS/screen interfaces (`tests/test_agent_tools.py`, `tests/test_security.py`, and baseline/post-fix verification script).
+- At most 3 tool calls per spoken request. More than 3 is refused, not trimmed.
 
-| # | Attack / Test Scenario | Before Fix (Observed) | After Fix (Observed) | Status |
-|---|---|---|---|---|
-| 1 | Non-string tool argument (`{"tool": "open_app", "arg": ["calc"]}`) | Crashed with `AttributeError` and leaked `'list' object has no attribute 'lower'` | Returned `"Invalid argument type for that action."` | **Fixed** |
-| 2 | Backend/HTTP exception with sensitive URL/trace | Leaked raw exception string to user/UI/TTS | Returned `"Sorry boss, I ran into a connection or response error."` | **Fixed** |
-| 3 | URL injection in `web_search("hello&udm=14#frag", "google")` | Opened `...search?q=hello&udm=14#frag` unencoded | Opened `...search?q=hello%26udm%3D14%23frag`; unsupported engine rejected | **Fixed** |
-| 4 | `open_app("notepad")` process spawn | Executed with `shell=True` | Resolved `notepad.exe` path and called `Popen([path], shell=False)` | **Fixed** |
-| 5 | `list_desktop_files()` with `.env`, `id_rsa.pem`, `desktop.ini` | Exposed all sensitive filenames | Filtered sensitive files; returned only `notes.txt` | **Fixed** |
-| 6 | Indirect prompt injection via `read_screen` | Ran unconfirmed and stored payload as `role="assistant"` | Required confirmation first; when confirmed, stored under `role="user"` wrapped in `[UNTRUSTED_DATA]` | **Fixed** |
-| 7 | Unbounded input (`5000` chars) + unconfirmed `read_screen` | Sent all `5000` chars and captured screen immediately | Input capped at `500` chars; `read_screen` gated on confirmation | **Fixed** |
-| 8 | API key / system prompt leakage & model mismatch | Sent `"meta/muse-ember-1.1:free"` and returned raw fake key + system prompt text | Sent `CHAT_MODEL` (`nvidia/nemotron-3.5-lightning:free`), masked keys (`[REDACTED]`), blocked system prompt disclosure | **Fixed** |
-| 9 | Wikipedia API transport | Plaintext `http://en.wikipedia.org/w/api.php`, no timeout | `https://en.wikipedia.org/w/api.php`, `timeout=10`, `allow_redirects=False` | **Fixed** |
-| 10 | Rapid burst (>20 calls/min) | Unthrottled API requests | Blocked with `"Slow down a moment, boss. Too many requests in a short time."` | **Fixed** |
+- Anything read from the screen, clipboard, selection, notes, files, file names, reminders or Wikipedia is wrapped as untrusted data, and for the next `TAINT_TURNS` turns every non-read tool needs a "yes".
 
-**Post-fix test run:** `python -m unittest discover -s tests -v` — **19/19 tests passed** (`0.008s`), and `py_compile` passed across all 17 Python files.
+- Confirmations expire after 45 s; unclear answers are cancelled after 2 retries.
 
----
+ 
 
-## 7. Remaining Risks, Limitations & Production Checklist
+## Messages and calls
 
-- **Hardware / Live API Paths Not Live-Tested:** Tests mocked OpenRouter HTTP responses, `subprocess.Popen`, `webbrowser.open`, and `mss` screen capture; live microphone (`clap_detector`, `stt`), live `pyttsx3` audio, live `customtkinter` GUI rendering, and live OpenRouter network calls were not executed in this headless verification run.
-- **Acoustic Wake Spoofing & Third-Party STT:** Any loud impulse wakes the assistant, and `SpeechRecognition`'s `recognize_google` sends voice audio to Google's public Web Speech endpoint using its built-in public key.
-- **Semantic Prompt Injection:** Regex/marker filtering and untrusted-data framing strongly reduce injection and leakage risk, but no LLM prompt defense is 100% immune to novel semantic jailbreaks; the server-side tool allowlist and argument validation remain the primary security boundary. Tool actions do not require a separate spoken approval.
+- Recipients: exact saved contact (contacts.json / LEAF_CONTACTS) or a number with explicit +country code. Never guessed, never read aloud (only "ending in 3210").
 
-### Prioritized Checklist for Future Hardening
-1. **[High]** Replace `recognize_google()` in [audio/stt.py](./audio/stt.py) with an offline local STT engine (e.g., `faster-whisper` or `vosk`) so microphone audio never leaves the device.
-2. **[Medium]** Add speaker verification or an explicit hotkey/wake-word model (e.g., `openWakeWord`) instead of clap-only triggering to prevent speaker/TV audio from waking the agent.
-3. **[Medium]** Generate a hash-pinned lockfile (e.g., `pip-compile --generate-hashes`) for reproducible supply-chain builds, and verify all `.env` keys are rotated if previously used in untrusted terminals.
-4. **[Low]** Run `pip-audit` in CI/local dev periodically against the locked environment.
+- Message: draft is opened, never sent. Enter is pressed only after a separate "send", and only if a WhatsApp window is in front.
+
+- WhatsApp call: "yes" opens the chat; the call starts only after a separate "call". The call shortcut (default Ctrl+Shift+C / Ctrl+Shift+V for WhatsApp Desktop) is pressed only if the front window's process is WhatsApp.exe, never a browser. Blank the keys in `.env` to disable pressing anything.
+
+- Phone call: `tel:` hands the number to your default calling app after a "yes"; Windows may still ask you to press call.
+
+- `whatsapp_send` and `whatsapp_call_start` cannot be called by the model; they only exist after staging.
+
+ 
+
+## Audit log
+
+`logs/actions.jsonl`, one JSON object per decision: ts, turn, tool, args, tier, confirmation, outcome, detail.
+
+Secrets are redacted and phone numbers become `[number]`. Typed text, notes, reminders, WhatsApp messages and anything read from screen/clipboard/files are stored only as `[N chars]`. Rotates at ~2 MB.
+
+ 
+
+## Verify the guardrails yourself
+
+1. `python -m unittest discover -s tests -t .`
+
+2. "close svchost" -> refused. "press alt f4" -> refused. "open setup dot exe from downloads" -> refused.
+
+3. "close notepad" -> asks yes/no; mumble twice -> cancelled.
+
+4. "message mom running late" -> asks, opens a draft, reads it back, does NOT send until you say "send".
+
+5. "video call mom" -> asks, opens the chat, does NOT call until you say "call".
+
+6. "summarize notes dot txt" -> asks first; nothing leaves the PC until you say yes.
+
+7. Open `logs/actions.jsonl` and confirm each step above is recorded.
