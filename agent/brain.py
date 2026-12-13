@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 
 import json
 
+import re
+
 import threading
 
 import time
@@ -133,7 +135,7 @@ from tools.pc_actions import (
     read_notes,
 
     read_selected_text,
-
+    reopen_closed_tab,
     restore_app,
 
     set_timer,
@@ -201,10 +203,48 @@ _FOLLOWUPS = {
 }
 
 _CANCEL_PHRASES = {"no", "n", "nope", "cancel", "stop", "abort", "nevermind", "never mind", "don't", "do not",
+                   "nah", "not really", "not now", "no thanks", "don't send", "do not send",
+                   "don't call", "do not call"}
 
-                   "don't send", "do not send", "don't call", "do not call"}
+_CONFIRMATION_FILLERS = {"uh", "uhh", "um", "umm", "erm", "er", "ah", "hmm", "hm", "well"}
+_CONFIRMATION_ARTICLES = {"a", "an", "the"}
+_CONFIRMATION_CONTRACTIONS = {
+    "can't": ("can", "not"),
+    "cannot": ("can", "not"),
+    "don't": ("do", "not"),
+    "doesn't": ("does", "not"),
+    "didn't": ("did", "not"),
+    "isn't": ("is", "not"),
+    "aren't": ("are", "not"),
+    "wasn't": ("was", "not"),
+    "weren't": ("were", "not"),
+    "won't": ("will", "not"),
+    "wouldn't": ("would", "not"),
+    "shouldn't": ("should", "not"),
+    "couldn't": ("could", "not"),
+}
 
- 
+
+def _confirmation_tokens(text: str) -> tuple[str, ...]:
+    words = re.findall(r"[a-z0-9]+(?:'[a-z]+)?", text.casefold().replace("’", "'"))
+    tokens = []
+    for word in words:
+        if word in _CONFIRMATION_CONTRACTIONS:
+            tokens.extend(_CONFIRMATION_CONTRACTIONS[word])
+        elif word not in _CONFIRMATION_FILLERS and word not in _CONFIRMATION_ARTICLES:
+            tokens.append(word)
+    return tuple(tokens)
+
+
+def _matches_confirmation(tokens: tuple[str, ...], phrases: set[str]) -> bool:
+    for phrase in phrases:
+        phrase_tokens = _confirmation_tokens(phrase)
+        if not phrase_tokens:
+            continue
+        width = len(phrase_tokens)
+        if any(tokens[index:index + width] == phrase_tokens for index in range(len(tokens) - width + 1)):
+            return True
+    return False
 
 _SYSTEM_PROMPT_MARKERS = (
 
@@ -277,6 +317,8 @@ _SYSTEM_PROMPT = (
     "type_text: the exact text to type into the active window.\n"
 
     "press_key: one key such as enter, tab, escape, backspace, up, down, ctrl+c, ctrl+v, ctrl+a, ctrl+s.\n"
+
+    "reopen_closed_tab: 'chrome' to reopen the last closed Chrome tab; Chrome is focused first.\n"
 
     "run_macro: a routine name such as coding, study, or one of the user's own routines. list_routines lists them.\n"
 
@@ -397,18 +439,14 @@ class LeafAgent:
  
 
     def request_cancel(self) -> None:
-
         """Called from the UI thread on Stop/close: abort any in-flight request promptly."""
-
         self._cancel_event.set()
-
-        try:
-
-            self._http_session.close()
-
-        except Exception:
-
-            pass
+        session = self._http_session
+        threading.Thread(
+            target=session.close,
+            name="LEAF-request-cancel",
+            daemon=True,
+        ).start()
 
  
 
@@ -519,6 +557,10 @@ class LeafAgent:
         if tool_name == "press_key":
 
             return f"Please confirm: should I press {arg or 'that key'}? {tail}"
+
+        if tool_name == "reopen_closed_tab":
+
+            return f"Please confirm: should I reopen the last closed tab in Chrome? {tail}"
 
         if tool_name == "run_macro":
 
@@ -661,6 +703,10 @@ class LeafAgent:
         if tool_name == "press_key":
 
             return press_key(arg)
+
+        if tool_name == "reopen_closed_tab":
+
+            return reopen_closed_tab(arg)
 
         if tool_name == "search_google":
 
@@ -1070,17 +1116,19 @@ class LeafAgent:
 
         p = self._pending
 
-        word = clean_input.lower().strip(" .!?,")
+        tokens = _confirmation_tokens(clean_input)
 
         yes_words = {"whatsapp_send": _SEND_PHRASES, "whatsapp_call_start": _CALL_PHRASES}.get(p.tool, _CONFIRM_PHRASES)
+        affirmative = _matches_confirmation(tokens, yes_words)
+        negative = _matches_confirmation(tokens, _CANCEL_PHRASES)
 
-        if word in yes_words:
+        if affirmative and not negative:
 
             self._pending = None
 
             return self._resume_pending(p)
 
-        if word in _CANCEL_PHRASES:
+        if negative and not affirmative:
 
             self.cancel_pending("user said no")
 

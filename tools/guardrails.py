@@ -164,6 +164,8 @@ TOOL_TIERS: dict[str, RiskTier] = {
 
     "press_key": RiskTier.HIGH_IMPACT,
 
+    "reopen_closed_tab": RiskTier.HIGH_IMPACT,
+
     "lock_screen": RiskTier.HIGH_IMPACT,
 
     "run_macro": RiskTier.HIGH_IMPACT,
@@ -658,13 +660,14 @@ def check_file_extension(tool: str, name: str) -> str | None:
 
 # --------------------------------------------------------------------------------------
 
-ROUTINE_STEP_KINDS = ("open_app", "open_url", "open_folder", "open_file")
-
+ROUTINE_STEP_KINDS = ("open_app", "open_url", "open_folder", "open_file", "reopen_closed_tab")
 BUILTIN_ROUTINES: dict[str, list[tuple[str, str]]] = {
 
     "coding": [("open_app", "vs code"), ("open_app", "chrome")],
 
     "study": [("open_app", "notepad"), ("open_app", "chrome")],
+
+    "reopen_chrome_tab": [("reopen_closed_tab", "chrome")],
 
 }
 
@@ -673,6 +676,11 @@ MACRO_ALIASES = {
     "coding workspace": "coding", "code": "coding", "dev": "coding", "coding mode": "coding",
 
     "study workspace": "study", "study mode": "study", "studying": "study",
+
+    "reopen closed tab": "reopen_chrome_tab",
+    "reopen recently closed tab": "reopen_chrome_tab",
+    "reopen chrome tab": "reopen_chrome_tab",
+    "restore closed chrome tab": "reopen_chrome_tab",
 
 }
 
@@ -731,6 +739,14 @@ def validate_routine_steps(raw_steps) -> list[tuple[str, str]]:
             if not parsed or not parsed[1] or check_file_extension("open_file", parsed[1][-1]):
 
                 raise ValueError("File not allowed.")
+
+        elif kind == "reopen_closed_tab":
+
+            if resolve_app_key(value) != "chrome":
+
+                raise ValueError("Recently closed tabs can only be reopened in Chrome.")
+
+            value = "chrome"
 
         steps.append((kind, value))
 
@@ -1103,6 +1119,12 @@ class Guardrails:
             if normalize_key_name(arg) not in ALLOWED_KEY_COMBOS:
 
                 return "That key isn't on my allowed list."
+
+        elif tool == "reopen_closed_tab":
+
+            if resolve_app_key(arg) != "chrome":
+
+                return "Recently closed tabs can only be reopened in Chrome."
 
         elif tool == "type_text":
 

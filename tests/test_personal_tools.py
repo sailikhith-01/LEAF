@@ -297,14 +297,17 @@ class TestRoutines(unittest.TestCase):
             "exe": [{"open_file": "documents/setup.exe"}],
             "toolong": [{"open_app": "chrome"}] * 7,
             "outside": [{"open_folder": "c:/windows"}],
+            "reopen_edge": [{"reopen_closed_tab": "edge"}],
+            "reopen_chrome_tab": [{"reopen_closed_tab": "chrome"}],
         })
         loaded = gr.load_routines()
         self.assertEqual(
             loaded["morning"],
             [("open_app", "chrome"), ("open_url", "https://mail.google.com"), ("open_folder", "downloads")],
         )
-        for bad in ("evil", "shell", "http", "exe", "toolong", "outside"):
+        for bad in ("evil", "shell", "http", "exe", "toolong", "outside", "reopen_edge"):
             self.assertNotIn(bad, loaded)
+        self.assertEqual(loaded["reopen_chrome_tab"], [("reopen_closed_tab", "chrome")])
         self.assertIn("coding", loaded)           # built-ins stay
         g = Guardrails(audit=AuditLogger(os.path.join(self._tmp.name, "a.jsonl")))
         self.assertTrue(g.evaluate("run_macro", "morning routine").allowed)
@@ -314,7 +317,16 @@ class TestRoutines(unittest.TestCase):
     def test_broken_routines_file_falls_back_to_builtins(self):
         with open(self.path, "w", encoding="utf-8") as fh:
             fh.write("{not json")
-        self.assertEqual(set(gr.load_routines()), {"coding", "study"})
+        self.assertEqual(set(gr.load_routines()), {"coding", "study", "reopen_chrome_tab"})
+
+    def test_example_reopen_routine_is_valid(self):
+        example = os.path.join(os.path.dirname(os.path.dirname(__file__)), "routines.example.json")
+        with open(example, encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertEqual(
+            gr.validate_routine_steps(data["reopen_chrome_tab"]),
+            [("reopen_closed_tab", "chrome")],
+        )
 
     def test_run_macro_runs_each_step_through_the_safe_tools(self):
         self._write({"morning": [{"open_app": "chrome"}, {"open_url": "https://mail.google.com"}, {"open_folder": "downloads"}]})
@@ -336,6 +348,16 @@ class TestRoutines(unittest.TestCase):
             out = routines.run_macro("coding workspace")
         self.assertEqual([c.args[0] for c in op.call_args_list], ["vs code", "chrome"])
         self.assertIn("opened vs code, chrome", out)
+
+    def test_reopen_chrome_tab_routine(self):
+        with patch.object(
+            routines,
+            "reopen_closed_tab",
+            return_value="Sent Ctrl+Shift+T to Chrome.",
+        ) as reopen, patch("tools.routines.time.sleep"):
+            result = routines.run_macro("reopen recently closed tab")
+        reopen.assert_called_once_with("chrome")
+        self.assertIn("sent Ctrl+Shift+T to Chrome", result)
 
 
 class TestCalls(unittest.TestCase):
@@ -495,6 +517,16 @@ class TestBrainPersonal(unittest.TestCase):
             _llm(mp, '{"tool": "whatsapp_open_chat", "arg": "mom"}')
             self.assertEqual(agent.ask("open mom's chat"), "Opened your chat with Mom.")
             oc.assert_called_once_with("mom")
+
+    def test_reopen_closed_tab_is_confirmed_and_dispatched(self):
+        agent = _agent(self.tmp)
+        with patch("agent.brain.requests.Session.post") as mp, \
+             patch("agent.brain.reopen_closed_tab", return_value="Sent Ctrl+Shift+T to Chrome.") as reopen:
+            _llm(mp, '{"tool": "reopen_closed_tab", "arg": "chrome"}')
+            self.assertIn("reopen the last closed tab in Chrome", agent.ask("reopen my last Chrome tab"))
+            reopen.assert_not_called()
+            self.assertEqual(agent.ask("yes"), "Sent Ctrl+Shift+T to Chrome.")
+            reopen.assert_called_once_with("chrome")
 
     def test_summarize_file_confirms_then_sends_file_text_only_as_untrusted_data(self):
         agent = _agent(self.tmp)

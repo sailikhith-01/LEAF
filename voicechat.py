@@ -8,7 +8,11 @@ from agent.brain import LeafAgent
 
 from audio import calibrate_mic, listen_with_status, speak, stop_speaking
 
-from config import CONFIRM_LISTEN_LIMIT_SEC, CONFIRM_MAX_RETRIES
+from config import (
+    CONFIRM_LISTEN_LIMIT_SEC,
+    CONFIRM_MAX_RETRIES,
+    CONFIRM_POST_TTS_SETTLE_SEC,
+)
 
 from tools.remainder import restore_reminders
 
@@ -99,13 +103,15 @@ def run_active_session(
  
 
         if agent.has_pending_action:
-
             # Short-utterance mode: we only expect "yes" / "no" / "send" / "cancel".
-
+            time.sleep(CONFIRM_POST_TTS_SETTLE_SEC)
+            if stop_check():
+                break
             query, status = listen_with_status(
-
-                ui, phrase_time_limit=CONFIRM_LISTEN_LIMIT_SEC, stop_check=stop_check
-
+                ui,
+                phrase_time_limit=CONFIRM_LISTEN_LIMIT_SEC,
+                stop_check=stop_check,
+                short_utterance=True,
             )
 
         else:
@@ -117,6 +123,9 @@ def run_active_session(
         if status == "stopped" or stop_check():
 
             break
+
+        if agent.has_pending_action and status in {"timeout", "unrecognized"}:
+            print(f"Confirmation STT returned {status}.")
 
  
 
@@ -199,8 +208,8 @@ def run_active_session(
             break
 
         speak(response, ui, stop_check=stop_check)
-
-        time.sleep(0.1)
+        if not agent.has_pending_action:
+            time.sleep(0.1)
 
  
 
@@ -289,24 +298,15 @@ def main() -> None:
  
 
     def on_stop() -> None:
-
         active_event.clear()
-
-        stop_speaking()
-
         agent.request_cancel()  # abort an in-flight model request so Stop feels instant
-
- 
+        stop_speaking()
 
     def on_close() -> None:
-
         active_event.clear()
-
         exit_event.set()
-
-        stop_speaking()
-
         agent.request_cancel()
+        stop_speaking()
 
  
 
@@ -327,9 +327,8 @@ def main() -> None:
         args=(agent, ui, active_event, exit_event),
 
         daemon=True,
-
     )
-
+    ui.worker_thread = worker
     worker.start()
 
     ui.mainloop()

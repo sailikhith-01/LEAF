@@ -515,6 +515,25 @@ class TestBrainGuardrails(unittest.TestCase):
 
         self.assertTrue(any(r["outcome"] == "cancelled" for r in _audit_rows(self.tmp)))
 
+    def test_confirmation_normalizes_short_affirmative_and_negative_replies(self):
+        agent = _agent(self.tmp)
+        with patch("agent.brain.requests.Session.post") as mp, \
+             patch("agent.brain.close_app", return_value="Closed notepad.") as closer:
+            _llm_reply(mp, '{"tool": "close_app", "arg": "notepad"}')
+            self.assertIn("Please confirm", agent.ask("close notepad"))
+            self.assertEqual(agent.ask("Uh, the yep!"), "Closed notepad.")
+            closer.assert_called_once_with("notepad")
+            self.assertFalse(agent.has_pending_action)
+
+        agent = _agent(self.tmp)
+        with patch("agent.brain.requests.Session.post") as mp, \
+             patch("agent.brain.close_app") as closer:
+            _llm_reply(mp, '{"tool": "close_app", "arg": "notepad"}')
+            self.assertIn("Please confirm", agent.ask("close notepad"))
+            self.assertIn("cancelled", agent.ask("Well, nah thanks!").lower())
+            closer.assert_not_called()
+            self.assertFalse(agent.has_pending_action)
+
  
 
     def test_untrusted_content_taints_next_turn(self):

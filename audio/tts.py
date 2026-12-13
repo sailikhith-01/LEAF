@@ -2,6 +2,8 @@ import re
 
 import threading
 
+import time
+
 import pyttsx3
 
  
@@ -27,8 +29,7 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
  
 
 def _get_engine(rate: int):
-
-    """Reuse a single pyttsx3 engine bound to the speaking thread for low latency."""
+    """Create or update the pyttsx3 engine on the thread that owns the utterance."""
 
     global _engine, _engine_thread_id
 
@@ -49,38 +50,36 @@ def _get_engine(rate: int):
  
 
 def _split_sentences(text: str) -> list[str]:
-
     parts = [part.strip() for part in _SENTENCE_SPLIT_RE.split(text) if part.strip()]
-
     return parts or [text]
 
- 
 
- 
+def _run_sentence(engine, sentence: str, stop_check, timeout: float) -> bool:
+    loop_started = False
+    try:
+        engine.say(sentence)
+        engine.startLoop(False)
+        loop_started = True
+        deadline = time.monotonic() + timeout
+        while True:
+            if _stop_requested.is_set() or (stop_check and stop_check()):
+                engine.stop()
+                return False
+            if time.monotonic() >= deadline:
+                engine.stop()
+                raise TimeoutError("SAPI5 did not finish the utterance before its deadline")
+            engine.iterate()
+            if not engine.isBusy():
+                return True
+            time.sleep(0.01)
+    finally:
+        if loop_started:
+            engine.endLoop()
+
 
 def stop_speaking() -> None:
-
-    """Interrupt ongoing speech. The engine is discarded so the next reply starts clean."""
-
-    global _engine, _engine_thread_id
-
+    """Request cancellation; the speaking thread stops its own SAPI engine."""
     _stop_requested.set()
-
-    engine = _engine
-
-    if engine is not None:
-
-        try:
-
-            engine.stop()
-
-        except Exception:
-
-            pass
-
-    _engine = None
-
-    _engine_thread_id = None
 
  
 
@@ -93,14 +92,6 @@ def speak(text: str, ui=None, rate: int | None = None, stop_check=None):
     global _engine, _engine_thread_id
 
     if not isinstance(text, str) or not text.strip():
-
-        return
-
- 
-
-    _stop_requested.clear()
-
-    if stop_check and stop_check():
 
         return
 
@@ -133,35 +124,39 @@ def speak(text: str, ui=None, rate: int | None = None, stop_check=None):
  
 
     sentences = _split_sentences(safe_text)
-
     with _tts_lock:
-
-        try:
-
-            engine = _get_engine(safe_rate)
-
-            for sentence in sentences:
-
+        _stop_requested.clear()
+        if stop_check and stop_check():
+            return
+        for index, sentence in enumerate(sentences, start=1):
+            completed = False
+            for attempt in range(2):
                 if _stop_requested.is_set() or (stop_check and stop_check()):
-
                     break
-
-                engine.say(sentence)
-
-                engine.runAndWait()
-
-        except Exception:
-
-            _engine = None
-
-            _engine_thread_id = None
-
-            print("TTS unavailable in current environment.")
-
-        finally:
-
-            if _stop_requested.is_set():
-
-                _engine = None
-
-                _engine_thread_id = None
+                engine = None
+                try:
+                    engine = _get_engine(safe_rate)
+                    expected_duration = len(sentence.split()) * 60.0 / safe_rate
+                    timeout = max(15.0, expected_duration * 2.0 + 8.0)
+                    completed = _run_sentence(engine, sentence, stop_check, timeout)
+                    break
+                except Exception as exc:
+                    print(
+                        f"TTS error in sentence {index}/{len(sentences)} "
+                        f"(attempt {attempt + 1}/2): {type(exc).__name__}: {exc}"
+                    )
+                    if engine is not None:
+                        try:
+                            engine.stop()
+                        except Exception as cleanup_exc:
+                            print(
+                                f"TTS cleanup error: {type(cleanup_exc).__name__}: "
+                                f"{cleanup_exc}"
+                            )
+                finally:
+                    _engine = None
+                    _engine_thread_id = None
+            if _stop_requested.is_set() or (stop_check and stop_check()):
+                break
+            if not completed:
+                return

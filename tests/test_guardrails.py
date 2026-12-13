@@ -64,8 +64,7 @@ class TestTiersAndAllowlists(unittest.TestCase):
 
         self.assertIs(self.g.tier_of("add_note"), RiskTier.LOW_RISK_UI)
 
-        for tool in ("close_app", "type_text", "run_macro", "whatsapp_stage"):
-
+        for tool in ("close_app", "type_text", "run_macro", "whatsapp_stage", "reopen_closed_tab"):
             self.assertIs(self.g.tier_of(tool), RiskTier.HIGH_IMPACT)
 
  
@@ -75,6 +74,8 @@ class TestTiersAndAllowlists(unittest.TestCase):
         self.assertFalse(self.g.evaluate("open_app", "notepad").needs_confirmation)
 
         self.assertTrue(self.g.evaluate("close_app", "notepad").needs_confirmation)
+        self.assertTrue(self.g.evaluate("reopen_closed_tab", "chrome").needs_confirmation)
+        self.assertFalse(self.g.evaluate("reopen_closed_tab", "edge").allowed)
 
         self.assertTrue(self.g.evaluate("type_text", "hi").needs_confirmation)
 

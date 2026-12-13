@@ -58,7 +58,8 @@ MAX_TOOL_STEPS_PER_TURN = 3          # hard cap on tool calls per spoken request
 
 CONFIRM_MAX_RETRIES = 2              # unclear answers to a yes/no question before it is cancelled
 
-CONFIRM_LISTEN_LIMIT_SEC = 4         # short phrase window while waiting for yes/no
+CONFIRM_LISTEN_LIMIT_SEC = 5         # short phrase window while waiting for yes/no
+CONFIRM_POST_TTS_SETTLE_SEC = 0.3
 
 PENDING_ACTION_TTL_SEC = 45          # an unanswered confirmation expires
 
@@ -164,15 +165,25 @@ STT_LISTEN_SLICE_SEC = 1.2
 
 STT_PHRASE_TIME_LIMIT_SEC = 10
 
+STT_CONFIRMATION_TIMEOUT_SEC = 9.0
+
+STT_CONFIRMATION_ENERGY_THRESHOLD = 200
+
+STT_CONFIRMATION_PAUSE_THRESHOLD_SEC = 0.65
+
+STT_CONFIRMATION_NON_SPEAKING_DURATION_SEC = 0.35
+
 STT_AMBIENT_DURATION_SEC = 0.35
 
 STT_PAUSE_THRESHOLD_SEC = 0.50
 
 STT_NON_SPEAKING_DURATION_SEC = 0.30
 
-STT_ENERGY_THRESHOLD_MIN = 150
+STT_ENERGY_THRESHOLD_MIN = 75
 
-STT_ENERGY_THRESHOLD_MAX = 2500
+STT_ENERGY_THRESHOLD_MAX = 4000
+
+STT_DEBUG = os.getenv("STT_DEBUG", "").strip().lower() in {"1", "true", "yes"}
 
 TTS_RATE = 190
 

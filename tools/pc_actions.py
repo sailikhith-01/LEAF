@@ -842,9 +842,44 @@ def press_key(key_name: str) -> str:
 
     return f"Pressed {key}."
 
- 
 
- 
+def reopen_closed_tab(app_name: str = "chrome") -> str:
+    """Focus an existing Chrome window and send its reopen-closed-tab shortcut."""
+    if resolve_app_key(app_name) != "chrome":
+        return "Recently closed tabs can only be reopened in Chrome."
+
+    try:
+        import win32con
+        import win32gui
+
+        hwnds, _ = _find_target_windows("chrome")
+        chrome_exes = {
+            name.lower() for name in SAFE_APP_SPECS["chrome"].get("close_exes", set())
+        }
+        hwnd = next(
+            (
+                candidate
+                for candidate in hwnds
+                if _get_process_image_name(_window_pid(candidate)) in chrome_exes
+            ),
+            None,
+        )
+        if hwnd is None:
+            return "I couldn't find an open Chrome window."
+
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        win32gui.SetForegroundWindow(hwnd)
+        time.sleep(0.25)
+        if win32gui.GetForegroundWindow() != hwnd:
+            return "I couldn't bring Chrome to the front safely."
+
+        _send_key_combo([0x11, 0x10, ord("T")])
+    except Exception:
+        return "I couldn't send the reopen shortcut to Chrome."
+
+    return "Sent Ctrl+Shift+T to Chrome."
+
 
 # --------------------------------------------------------------------------------------
 

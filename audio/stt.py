@@ -8,6 +8,16 @@ from config import (
 
     MAX_INPUT_CHARS,
 
+    STT_CONFIRMATION_ENERGY_THRESHOLD,
+
+    STT_CONFIRMATION_NON_SPEAKING_DURATION_SEC,
+
+    STT_CONFIRMATION_PAUSE_THRESHOLD_SEC,
+
+    STT_CONFIRMATION_TIMEOUT_SEC,
+
+    STT_DEBUG,
+
     STT_LANGUAGE,
 
     STT_AMBIENT_DURATION_SEC,
@@ -98,9 +108,11 @@ def _set_ui_state(ui, state: str, text: str, color: str) -> None:
 
         ui.set_status(text, color)
 
- 
 
- 
+def _debug(message: str) -> None:
+    if STT_DEBUG:
+        print(f"STT: {message}")
+
 
 def listen_with_status(
 
@@ -109,6 +121,8 @@ def listen_with_status(
     phrase_time_limit: int | None = None,
 
     stop_check=None,
+
+    short_utterance: bool = False,
 
 ) -> tuple[str, str]:
 
@@ -131,23 +145,16 @@ def listen_with_status(
     raw_limit = STT_PHRASE_TIME_LIMIT_SEC if phrase_time_limit is None else phrase_time_limit
 
     safe_limit = max(1, min(int(raw_limit), 15))
-
-    total_timeout = max(2.0, min(float(STT_LISTEN_TIMEOUT_SEC), 15.0))
-
-    slice_timeout = max(0.5, min(float(STT_LISTEN_SLICE_SEC), total_timeout))
-
- 
+    timeout = STT_CONFIRMATION_TIMEOUT_SEC if short_utterance else STT_LISTEN_TIMEOUT_SEC
+    total_timeout = max(2.0, min(float(timeout), 15.0))
+    slice_timeout = max(0.1, min(float(STT_LISTEN_SLICE_SEC), total_timeout))
 
     _set_ui_state(ui, "listening", "LISTENING", "#00d2ff")
 
- 
-
     audio = None
-
+    original_settings = None
     try:
-
         with sr.Microphone() as source:
-
             if not _calibrated:
 
                 _recognizer.adjust_for_ambient_noise(
@@ -163,20 +170,31 @@ def listen_with_status(
                     min(float(_recognizer.energy_threshold), STT_ENERGY_THRESHOLD_MAX),
 
                 )
-
                 _calibrated = True
 
- 
+            if short_utterance:
+                original_settings = (
+                    _recognizer.energy_threshold,
+                    _recognizer.dynamic_energy_threshold,
+                    _recognizer.pause_threshold,
+                    _recognizer.non_speaking_duration,
+                )
+                _recognizer.energy_threshold = min(
+                    float(_recognizer.energy_threshold),
+                    STT_CONFIRMATION_ENERGY_THRESHOLD,
+                )
+                _recognizer.dynamic_energy_threshold = False
+                _recognizer.pause_threshold = STT_CONFIRMATION_PAUSE_THRESHOLD_SEC
+                _recognizer.non_speaking_duration = STT_CONFIRMATION_NON_SPEAKING_DURATION_SEC
 
             deadline = time.monotonic() + total_timeout
-
             while time.monotonic() < deadline:
 
                 if stop_check and stop_check():
 
                     return "", "stopped"
 
-                remaining = max(0.3, min(slice_timeout, deadline - time.monotonic()))
+                remaining = max(0.1, min(slice_timeout, deadline - time.monotonic()))
 
                 try:
 
@@ -189,27 +207,25 @@ def listen_with_status(
                     break
 
                 except sr.WaitTimeoutError:
-
                     continue
-
     except Exception:
-
         print("Microphone error: unable to capture audio.")
-
         _set_ui_state(ui, "idle", "MICROPHONE UNAVAILABLE", "#ef4444")
-
         return "", "mic_error"
-
- 
+    finally:
+        if original_settings is not None:
+            (
+                _recognizer.energy_threshold,
+                _recognizer.dynamic_energy_threshold,
+                _recognizer.pause_threshold,
+                _recognizer.non_speaking_duration,
+            ) = original_settings
 
     if stop_check and stop_check():
-
         return "", "stopped"
 
- 
-
     if audio is None:
-
+        _debug("listen timed out before speech was detected")
         return "", "timeout"
 
  
@@ -219,9 +235,8 @@ def listen_with_status(
         raw_text = _recognizer.recognize_google(audio, language=STT_LANGUAGE)
 
         text = redact_secrets(sanitize_text(raw_text, max_length=MAX_INPUT_CHARS)).lower()
-
         if not text:
-
+            _debug("speech recognition returned an empty transcript")
             return "", "unrecognized"
 
         print(f"You: {text}")
@@ -229,7 +244,7 @@ def listen_with_status(
         return text, "ok"
 
     except sr.UnknownValueError:
-
+        _debug("speech was not recognized")
         return "", "unrecognized"
 
     except sr.RequestError:

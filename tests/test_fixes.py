@@ -15,16 +15,18 @@ import audio.tts as tts_mod
 from config import (
 
     LLM_CONTEXT_MESSAGES,
+    CONFIRM_POST_TTS_SETTLE_SEC,
 
     STT_ENERGY_THRESHOLD_MAX,
-
     STT_ENERGY_THRESHOLD_MIN,
-
+    STT_CONFIRMATION_ENERGY_THRESHOLD,
+    STT_CONFIRMATION_PAUSE_THRESHOLD_SEC,
+    STT_CONFIRMATION_NON_SPEAKING_DURATION_SEC,
+    STT_LISTEN_SLICE_SEC,
     STT_PAUSE_THRESHOLD_SEC,
-
 )
 
-from tools.pc_actions import close_app, maximize_app, minimize_app, open_app, type_text
+from tools.pc_actions import close_app, maximize_app, minimize_app, open_app, reopen_closed_tab, type_text
 
 from ui.overlay_ui import LeafUI
 
@@ -35,6 +37,24 @@ import voicechat
  
 
 class TestPCActionToolsAndAgent(unittest.TestCase):
+    def test_reopen_closed_tab_only_sends_chord_to_focused_chrome(self):
+        win32con = MagicMock()
+        win32con.SW_RESTORE = 9
+        win32gui = MagicMock()
+        win32gui.IsIconic.return_value = False
+        win32gui.GetForegroundWindow.return_value = 123
+
+        with patch("tools.pc_actions._find_target_windows", return_value=([123], "chrome")), \
+             patch("tools.pc_actions._window_pid", return_value=456), \
+             patch("tools.pc_actions._get_process_image_name", return_value="chrome.exe"), \
+             patch("tools.pc_actions._send_key_combo") as send_combo, \
+             patch("tools.pc_actions.time.sleep"), \
+             patch.dict("sys.modules", {"win32con": win32con, "win32gui": win32gui}):
+            self.assertEqual(reopen_closed_tab("chrome"), "Sent Ctrl+Shift+T to Chrome.")
+
+        win32gui.SetForegroundWindow.assert_called_once_with(123)
+        send_combo.assert_called_once_with([0x11, 0x10, ord("T")])
+        self.assertIn("only be reopened in Chrome", reopen_closed_tab("edge"))
 
     def test_open_app_aliases_and_uri_and_blocklist(self):
 
@@ -267,30 +287,239 @@ class TestLatencyAndSessionLifecycleFixes(unittest.TestCase):
  
 
         text, status = stt_mod.listen_with_status(stop_check=lambda: True)
-
         self.assertEqual((text, status), ("", "stopped"))
 
- 
+    def test_stt_rechecks_stop_after_short_microphone_wait(self):
+        stopped = threading.Event()
+        microphone = MagicMock()
+        microphone.return_value.__enter__.return_value = MagicMock()
 
-    def test_tts_reuses_engine_and_splits_sentences(self):
+        def wait_for_audio(_source, timeout, phrase_time_limit):
+            self.assertLessEqual(timeout, 0.1)
+            self.assertGreater(phrase_time_limit, 0)
+            self.assertIsNotNone(_source)
+            stopped.set()
+            raise stt_mod.sr.WaitTimeoutError()
 
-        mock_engine = MagicMock()
+        with patch("audio.stt._calibrated", True), \
+             patch("audio.stt.STT_LISTEN_SLICE_SEC", 0.1), \
+             patch("audio.stt.sr.Microphone", microphone), \
+             patch.object(stt_mod._recognizer, "listen", side_effect=wait_for_audio):
+            result = stt_mod.listen_with_status(stop_check=stopped.is_set)
 
+        self.assertEqual(result, ("", "stopped"))
+
+    def test_stt_uses_and_restores_confirmation_capture_profile(self):
+        original_settings = (
+            stt_mod._recognizer.energy_threshold,
+            stt_mod._recognizer.dynamic_energy_threshold,
+            stt_mod._recognizer.pause_threshold,
+            stt_mod._recognizer.non_speaking_duration,
+        )
+        stt_mod._recognizer.energy_threshold = 900
+        stt_mod._recognizer.dynamic_energy_threshold = True
+        stt_mod._recognizer.pause_threshold = STT_PAUSE_THRESHOLD_SEC
+        stt_mod._recognizer.non_speaking_duration = 0.3
+        microphone = MagicMock()
+        microphone.return_value.__enter__.return_value = MagicMock()
+        audio = MagicMock()
+
+        def listen(_source, timeout, phrase_time_limit):
+            self.assertLessEqual(timeout, STT_LISTEN_SLICE_SEC)
+            self.assertEqual(phrase_time_limit, 4)
+            self.assertEqual(stt_mod._recognizer.energy_threshold, STT_CONFIRMATION_ENERGY_THRESHOLD)
+            self.assertFalse(stt_mod._recognizer.dynamic_energy_threshold)
+            self.assertEqual(stt_mod._recognizer.pause_threshold, STT_CONFIRMATION_PAUSE_THRESHOLD_SEC)
+            self.assertEqual(
+                stt_mod._recognizer.non_speaking_duration,
+                STT_CONFIRMATION_NON_SPEAKING_DURATION_SEC,
+            )
+            return audio
+
+        try:
+            with patch("audio.stt._calibrated", True), \
+                 patch("audio.stt.sr.Microphone", microphone), \
+                 patch.object(stt_mod._recognizer, "listen", side_effect=listen), \
+                 patch.object(stt_mod._recognizer, "recognize_google", return_value="yeah!"):
+                result = stt_mod.listen_with_status(phrase_time_limit=4, short_utterance=True)
+            self.assertEqual(result, ("yeah!", "ok"))
+            self.assertEqual(
+                (
+                    stt_mod._recognizer.energy_threshold,
+                    stt_mod._recognizer.dynamic_energy_threshold,
+                    stt_mod._recognizer.pause_threshold,
+                    stt_mod._recognizer.non_speaking_duration,
+                ),
+                (900, True, STT_PAUSE_THRESHOLD_SEC, 0.3),
+            )
+        finally:
+            (
+                stt_mod._recognizer.energy_threshold,
+                stt_mod._recognizer.dynamic_energy_threshold,
+                stt_mod._recognizer.pause_threshold,
+                stt_mod._recognizer.non_speaking_duration,
+            ) = original_settings
+
+    def test_tts_finishes_each_sentence_without_normal_stop(self):
+        class FakeEngine:
+            def __init__(self):
+                self.said = []
+                self.busy = False
+                self.iterations = 0
+                self.start_modes = []
+                self.end_count = 0
+                self.stop_count = 0
+
+            def setProperty(self, _name, _value):
+                pass
+
+            def say(self, sentence):
+                self.said.append(sentence)
+                self.busy = True
+
+            def startLoop(self, use_driver_loop):
+                self.start_modes.append(use_driver_loop)
+                self.iterations = 0
+
+            def iterate(self):
+                self.iterations += 1
+                if self.iterations >= 2:
+                    self.busy = False
+
+            def isBusy(self):
+                return self.busy
+
+            def endLoop(self):
+                self.end_count += 1
+
+            def stop(self):
+                self.stop_count += 1
+
+        mock_engine = FakeEngine()
         with patch("audio.tts._engine", None), \
              patch("audio.tts._engine_thread_id", None), \
              patch("audio.tts.pyttsx3.init", return_value=mock_engine) as mock_init:
-
             tts_mod.speak("First sentence. Second sentence!")
-
             tts_mod.speak("Third reply.")
+            self.assertEqual(mock_init.call_count, 3)
+            self.assertEqual(mock_engine.said, ["First sentence.", "Second sentence!", "Third reply."])
+            self.assertEqual(mock_engine.start_modes, [False, False, False])
+            self.assertEqual(mock_engine.end_count, 3)
+            self.assertEqual(mock_engine.stop_count, 0)
+            self.assertIsNone(tts_mod._engine)
 
-            mock_init.assert_called_once()
+    def test_tts_reinitializes_after_driver_error(self):
+        broken_engine = MagicMock()
+        broken_engine.startLoop.side_effect = RuntimeError("driver loop failed")
 
-            self.assertEqual(mock_engine.say.call_count, 3)
+        class RecoveredEngine:
+            def __init__(self):
+                self.said = []
+                self.busy = False
 
-            self.assertEqual(mock_engine.runAndWait.call_count, 3)
+            def setProperty(self, _name, _value):
+                pass
 
+            def say(self, sentence):
+                self.said.append(sentence)
+                self.busy = True
+
+            def startLoop(self, _use_driver_loop):
+                pass
+
+            def iterate(self):
+                self.busy = False
+
+            def isBusy(self):
+                return self.busy
+
+            def endLoop(self):
+                pass
+
+            def stop(self):
+                pass
+
+        recovered_engine = RecoveredEngine()
+        with patch("audio.tts._engine", None), \
+             patch("audio.tts._engine_thread_id", None), \
+             patch("audio.tts.pyttsx3.init", side_effect=[broken_engine, recovered_engine]) as mock_init:
+            tts_mod.speak("Recovered reply.")
+
+        self.assertEqual(mock_init.call_count, 2)
+        self.assertEqual(recovered_engine.said, ["Recovered reply."])
+
+    def test_tts_recovers_after_stalled_driver_loop(self):
+        class StalledEngine:
+            def __init__(self):
+                self.stop_count = 0
+
+            def setProperty(self, _name, _value):
+                pass
+
+            def say(self, _sentence):
+                pass
+
+            def startLoop(self, _use_driver_loop):
+                pass
+
+            def iterate(self):
+                pass
+
+            def isBusy(self):
+                return True
+
+            def endLoop(self):
+                pass
+
+            def stop(self):
+                self.stop_count += 1
+
+        class RecoveredEngine:
+            def __init__(self):
+                self.said = []
+                self.busy = False
+
+            def setProperty(self, _name, _value):
+                pass
+
+            def say(self, sentence):
+                self.said.append(sentence)
+                self.busy = True
+
+            def startLoop(self, _use_driver_loop):
+                pass
+
+            def iterate(self):
+                self.busy = False
+
+            def isBusy(self):
+                return self.busy
+
+            def endLoop(self):
+                pass
+
+            def stop(self):
+                pass
+
+        stalled_engine = StalledEngine()
+        recovered_engine = RecoveredEngine()
+        with patch("audio.tts._engine", None), \
+             patch("audio.tts._engine_thread_id", None), \
+             patch("audio.tts.pyttsx3.init", side_effect=[stalled_engine, recovered_engine]) as mock_init, \
+             patch("audio.tts.time.monotonic", side_effect=[0.0, 20.0, 20.0, 20.0]):
+            tts_mod.speak("Stall recovered.")
+
+        self.assertEqual(mock_init.call_count, 2)
+        self.assertGreater(stalled_engine.stop_count, 0)
+        self.assertEqual(recovered_engine.said, ["Stall recovered."])
+
+    def test_stop_speaking_does_not_stop_engine_from_caller_thread(self):
+        mock_engine = MagicMock()
+        with patch("audio.tts._engine", mock_engine):
+            tts_mod.stop_speaking()
             mock_engine.stop.assert_not_called()
+            self.assertTrue(tts_mod._stop_requested.is_set())
+        tts_mod._stop_requested.clear()
 
  
 
@@ -361,6 +590,56 @@ class TestLatencyAndSessionLifecycleFixes(unittest.TestCase):
 
         self.assertIn("The time is 11:55 PM.", spoken)
 
+    def test_pending_action_listens_in_short_utterance_mode(self):
+        active_event = threading.Event()
+        exit_event = threading.Event()
+        active_event.set()
+        ui = MagicMock()
+        agent = MagicMock()
+        agent.has_pending_action = True
+        listen_calls = []
+
+        def fake_listen(_ui=None, phrase_time_limit=None, stop_check=None, short_utterance=False):
+            listen_calls.append((phrase_time_limit, short_utterance))
+            if len(listen_calls) == 1:
+                return "yeah", "ok"
+            active_event.clear()
+            return "", "stopped"
+
+        with patch("voicechat.calibrate_mic"), \
+             patch("voicechat.speak"), \
+             patch("voicechat.listen_with_status", side_effect=fake_listen), \
+             patch("voicechat.time.sleep") as sleep:
+            voicechat.run_active_session(agent, ui, active_event, exit_event)
+
+        self.assertEqual(listen_calls[0], (voicechat.CONFIRM_LISTEN_LIMIT_SEC, True))
+        sleep.assert_any_call(CONFIRM_POST_TTS_SETTLE_SEC)
+        agent.ask.assert_called_once_with("yeah")
+
+    def test_confirmation_misses_print_the_stt_status(self):
+        active_event = threading.Event()
+        exit_event = threading.Event()
+        active_event.set()
+        agent = MagicMock()
+        agent.has_pending_action = True
+        listen_count = 0
+
+        def fake_listen(_ui=None, phrase_time_limit=None, stop_check=None, short_utterance=False):
+            nonlocal listen_count
+            listen_count += 1
+            if listen_count == 1:
+                return "", "timeout"
+            active_event.clear()
+            return "", "stopped"
+
+        with patch("voicechat.calibrate_mic"), \
+             patch("voicechat.speak"), \
+             patch("voicechat.listen_with_status", side_effect=fake_listen), \
+             patch("voicechat.time.sleep"), \
+             patch("builtins.print") as printed:
+            voicechat.run_active_session(agent, MagicMock(), active_event, exit_event)
+
+        printed.assert_called_once_with("Confirmation STT returned timeout.")
  
 
     def test_orb_ui_has_no_textbox_and_toggles_cleanly(self):
@@ -376,28 +655,28 @@ class TestLatencyAndSessionLifecycleFixes(unittest.TestCase):
             on_stop_callback=lambda: stopped.append(True),
 
         )
-
         try:
-
+            self.assertEqual(ui.resizable(), (True, True))
+            self.assertEqual((ui._min_width, ui._min_height), (360, 440))
             self.assertFalse(hasattr(ui, "chat_box"))
-
             self.assertEqual(ui.toggle_btn.cget("text"), "Start")
-
+            ui._on_canvas_configure(type("Event", (), {"width": 660, "height": 500})())
+            self.assertEqual((ui.cx, ui.cy), (330, 250))
+            self.assertAlmostEqual(ui.base_radius, 112.0 * (500 / 330))
             ui._on_toggle()
-
             self.assertEqual(len(started), 1)
 
             self.assertEqual(ui.toggle_btn.cget("text"), "Stop")
 
             ui._on_toggle()
-
             self.assertEqual(len(stopped), 1)
-
             self.assertEqual(ui.toggle_btn.cget("text"), "Start")
-
+            worker = MagicMock()
+            worker.ident = 123
+            ui.worker_thread = worker
         finally:
-
             ui._on_close()
+        worker.join.assert_called_once_with(timeout=0.5)
 
  
 

@@ -1,5 +1,7 @@
 import math
 
+import threading
+
 import time
 
 import tkinter as tk
@@ -123,10 +125,9 @@ class LeafUI(ctk.CTk):
         ctk.set_appearance_mode("dark")
 
         self.title("L.E.A.F.")
-
         self.geometry("420x520")
-
-        self.resizable(False, False)
+        self.resizable(True, True)
+        self.minsize(360, 440)
 
         self.configure(fg_color="#000000")
 
@@ -155,12 +156,11 @@ class LeafUI(ctk.CTk):
         # Centered pure-black Canvas for the animated neon orb
 
         self.canvas_size = 330
-
         self.cx = self.canvas_size / 2.0
-
         self.cy = self.canvas_size / 2.0
-
+        self._scale = 1.0
         self.base_radius = 112.0
+        self.worker_thread: threading.Thread | None = None
 
  
 
@@ -182,9 +182,9 @@ class LeafUI(ctk.CTk):
 
         )
 
-        self.canvas.pack(pady=(4, 6))
-
+        self.canvas.pack(pady=(4, 6), fill="both", expand=True)
         self.canvas.bind("<Button-1>", lambda _e: self._on_toggle())
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
 
  
 
@@ -352,7 +352,13 @@ class LeafUI(ctk.CTk):
 
                     self._dot_specs.append((did, x_base, y_base, dot_r, nx, depth, u_color))
 
- 
+    def _on_canvas_configure(self, event) -> None:
+        width = max(1, event.width)
+        height = max(1, event.height)
+        self._scale = min(width, height) / self.canvas_size
+        self.cx = width / 2.0
+        self.cy = height / 2.0
+        self.base_radius = 112.0 * self._scale
 
     def _animate(self) -> None:
 
@@ -369,8 +375,7 @@ class LeafUI(ctk.CTk):
  
 
             if state == "idle":
-
-                breath = 2.0 * math.sin(t * 1.4)
+                breath = 2.0 * self._scale * math.sin(t * 1.4)
 
                 ring_r = self.base_radius + breath
 
@@ -385,10 +390,8 @@ class LeafUI(ctk.CTk):
                 dot_bright_base = 0.28
 
             elif state == "listening":
-
-                breath = 3.5 * math.sin(t * 3.2)
-
-                ring_r = self.base_radius + 2.0 + breath
+                breath = 3.5 * self._scale * math.sin(t * 3.2)
+                ring_r = self.base_radius + 2.0 * self._scale + breath
 
                 ring_bright = 0.92 + 0.14 * math.sin(t * 3.2)
 
@@ -401,8 +404,7 @@ class LeafUI(ctk.CTk):
                 dot_bright_base = 0.62
 
             elif state == "thinking":
-
-                ring_r = self.base_radius + 1.5 * math.sin(t * 4.0)
+                ring_r = self.base_radius + 1.5 * self._scale * math.sin(t * 4.0)
 
                 ring_bright = 0.75
 
@@ -415,10 +417,10 @@ class LeafUI(ctk.CTk):
                 dot_bright_base = 0.55
 
             else:  # speaking
-
-                pulse = 4.5 * abs(math.sin(t * 7.5)) + 2.0 * math.sin(t * 13.0)
-
-                ring_r = self.base_radius + 2.5 + pulse
+                pulse = self._scale * (
+                    4.5 * abs(math.sin(t * 7.5)) + 2.0 * math.sin(t * 13.0)
+                )
+                ring_r = self.base_radius + 2.5 * self._scale + pulse
 
                 ring_bright = 1.05 + 0.20 * math.sin(t * 8.0)
 
@@ -435,12 +437,11 @@ class LeafUI(ctk.CTk):
             # Update ambient outer halos subtly with ring_r
 
             halo_offsets = [24.0, 16.0, 9.0, 4.0]
-
-            for oid, offset in zip(self._halo_ids, halo_offsets):
-
-                hr = ring_r + offset
-
+            halo_widths = [10, 8, 6, 4]
+            for oid, offset, width in zip(self._halo_ids, halo_offsets, halo_widths):
+                hr = ring_r + offset * self._scale
                 self.canvas.coords(oid, self.cx - hr, self.cy - hr, self.cx + hr, self.cy + hr)
+                self.canvas.itemconfig(oid, width=max(1, round(width * self._scale)))
 
  
 
@@ -469,8 +470,9 @@ class LeafUI(ctk.CTk):
                 y1 = self.cy - ring_r * math.sin(a1)
 
                 self.canvas.coords(outer_id, x0, y0, x1, y1)
-
                 self.canvas.coords(core_id, x0, y0, x1, y1)
+                self.canvas.itemconfig(outer_id, width=max(1, round(7 * self._scale)))
+                self.canvas.itemconfig(core_id, width=max(1, round(3 * self._scale)))
 
  
 
@@ -504,9 +506,12 @@ class LeafUI(ctk.CTk):
 
             # Update 3D perspective dot-matrix equalizer
 
-            max_dot_r = ring_r - 14.0
-
-            for did, x_base, y_base, dot_r, nx, depth, u_color in self._dot_specs:
+            max_dot_r = ring_r - 14.0 * self._scale
+            design_center = self.canvas_size / 2.0
+            for did, design_x, design_y, design_dot_r, nx, depth, u_color in self._dot_specs:
+                x_base = self.cx + (design_x - design_center) * self._scale
+                y_base = self.cy + (design_y - design_center) * self._scale
+                dot_r = design_dot_r * self._scale
 
                 harmonic = (
 
@@ -516,7 +521,7 @@ class LeafUI(ctk.CTk):
 
                 ) / 1.55
 
-                lift = max(-0.3, harmonic) * wave_amp * (0.45 + 0.55 * depth)
+                lift = max(-0.3, harmonic) * wave_amp * self._scale * (0.45 + 0.55 * depth)
 
                 y_pos = y_base - lift
 
@@ -621,10 +626,16 @@ class LeafUI(ctk.CTk):
             self._sync_toggle_button()
 
             self.set_state("idle", _STATE_DEFAULTS["idle"][0])
-
             if self.on_stop_callback:
+                try:
+                    self.on_stop_callback()
+                finally:
+                    self._join_worker()
 
-                self.on_stop_callback()
+    def _join_worker(self) -> None:
+        worker = self.worker_thread
+        if worker is not None and worker is not threading.current_thread() and worker.ident is not None:
+            worker.join(timeout=0.5)
 
  
 
@@ -751,23 +762,17 @@ class LeafUI(ctk.CTk):
  
 
     def _on_close(self) -> None:
-
         self._closed = True
-
         self._running = False
-
-        if self.on_stop_callback:
-
-            self.on_stop_callback()
-
-        if self.on_close_callback:
-
-            self.on_close_callback()
-
         try:
-
-            self.destroy()
-
-        except (tk.TclError, RuntimeError):
-
-            pass
+            callback = self.on_close_callback or self.on_stop_callback
+            if callback:
+                callback()
+        finally:
+            try:
+                self._join_worker()
+            finally:
+                try:
+                    self.destroy()
+                except (tk.TclError, RuntimeError):
+                    pass
