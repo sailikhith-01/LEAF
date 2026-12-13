@@ -74,7 +74,7 @@ from .file_tools import (
 
 )
 
-from .reminders import list_reminders, restore_reminders, set_reminder
+from .remainder import list_reminders, restore_reminders, set_reminder
 
 from .routines import list_routines, run_macro
 

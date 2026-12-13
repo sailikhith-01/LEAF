@@ -10,7 +10,7 @@ from audio import calibrate_mic, listen_with_status, speak, stop_speaking
 
 from config import CONFIRM_LISTEN_LIMIT_SEC, CONFIRM_MAX_RETRIES
 
-from tools.reminders import restore_reminders
+from tools.remainder import restore_reminders
 
 from ui.overlay_ui import LeafUI
 

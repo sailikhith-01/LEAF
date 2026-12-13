@@ -146,7 +146,7 @@ from tools.pc_actions import (
 
 )
 
-from tools.reminders import list_reminders, set_reminder
+from tools.remainder import list_reminders, set_reminder
 
 from tools.routines import list_routines, run_macro
 
