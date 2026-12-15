@@ -1,53 +1,28 @@
 import re
-
 import threading
-
 import time
-
 import pyttsx3
 
- 
-
 from security import redact_secrets, sanitize_text
-
 from config import MAX_OUTPUT_CHARS, OPENROUTER_API_KEY, TTS_RATE
 
- 
-
 _tts_lock = threading.Lock()
-
 _engine = None
-
 _engine_thread_id: int | None = None
-
 _stop_requested = threading.Event()
-
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
- 
-
- 
 
 def _get_engine(rate: int):
     """Create or update the pyttsx3 engine on the thread that owns the utterance."""
-
     global _engine, _engine_thread_id
-
     current_tid = threading.get_ident()
-
     if _engine is None or _engine_thread_id != current_tid:
-
         _engine = pyttsx3.init()
-
         _engine_thread_id = current_tid
-
     _engine.setProperty("rate", rate)
-
     return _engine
 
- 
-
- 
 
 def _split_sentences(text: str) -> list[str]:
     parts = [part.strip() for part in _SENTENCE_SPLIT_RE.split(text) if part.strip()]
@@ -81,47 +56,25 @@ def stop_speaking() -> None:
     """Request cancellation; the speaking thread stops its own SAPI engine."""
     _stop_requested.set()
 
- 
-
- 
 
 def speak(text: str, ui=None, rate: int | None = None, stop_check=None):
-
     """Prints, updates orb state (if UI provided), and speaks sentences with low latency."""
-
     global _engine, _engine_thread_id
-
     if not isinstance(text, str) or not text.strip():
-
         return
 
- 
-
     safe_text = redact_secrets(
-
         sanitize_text(text, max_length=MAX_OUTPUT_CHARS),
-
         known_secrets=(OPENROUTER_API_KEY,),
-
     )
-
     safe_rate = max(100, min(int(TTS_RATE if rate is None else rate), 300))
 
- 
-
     print(f"LEAF: {safe_text}")
-
     if ui:
-
         if hasattr(ui, "set_state"):
-
             ui.set_state("speaking", "SPEAKING")
-
         elif hasattr(ui, "set_status"):
-
             ui.set_status("Speaking", "#22c55e")
-
- 
 
     sentences = _split_sentences(safe_text)
     with _tts_lock:

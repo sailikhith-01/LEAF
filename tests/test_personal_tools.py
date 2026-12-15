@@ -6,7 +6,6 @@ import tempfile
 import time
 import unittest
 from unittest.mock import MagicMock, patch
-
 import config
 import tools.file_tools as ft
 import tools.guardrails as gr
@@ -16,7 +15,6 @@ import tools.routines as routines
 import tools.whatsapp_tool as wa
 from agent.brain import LeafAgent
 from tools.guardrails import AuditLogger, Guardrails
-
 # Ensure both singular (tools.remainder) and plural (tools.reminders) resolve cleanly
 sys.modules.setdefault("tools.reminders", rem)
 
@@ -52,7 +50,6 @@ def _write(path, text="x"):
 
 class FakeHome(unittest.TestCase):
     """A throw-away user profile with Downloads/Documents/Desktop/Pictures."""
-
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = os.path.realpath(self._tmp.name)
@@ -72,7 +69,6 @@ class FakeHome(unittest.TestCase):
         self._env.start()
         self.dl = lambda *p: os.path.join(self.home, "Downloads", *p)
         self.docs = lambda *p: os.path.join(self.home, "Documents", *p)
-
     def tearDown(self):
         self._env.stop()
         self._tmp.cleanup()
@@ -95,7 +91,6 @@ class TestFileTools(FakeHome):
             self.has_link = True
         except (OSError, NotImplementedError):
             self.has_link = False
-
     def test_find_files_scoped_and_filtered(self):
         out = ft.find_files("report")
         self.assertIn("report_final.pdf in Downloads", out)
@@ -103,14 +98,12 @@ class TestFileTools(FakeHome):
         self.assertNotIn("outside", out)
         self.assertIn("couldn't find", ft.find_files("password"))   # sensitive names never listed
         self.assertIn("couldn't find", ft.find_files("zzzz"))
-
     def test_symlink_cannot_escape_the_allowed_folders(self):
         if not self.has_link:
             self.skipTest("symlinks unavailable")
         self.assertIn("couldn't find", ft.find_files("report_outside"))   # file behind the symlink is invisible
         self.assertIn("couldn't find", ft.open_file("documents/link/report_outside.txt"))
         self.assertIn("couldn't find", ft.read_file("documents/link/report_outside.txt"))
-
     def test_traversal_and_absolute_paths_are_refused(self):
         g = Guardrails(audit=AuditLogger(os.path.join(self.root, "a.jsonl")))
         for bad in (
@@ -127,7 +120,6 @@ class TestFileTools(FakeHome):
         for bad in ("c:/windows", "documents/../..", "..", "system32", "downloads/../../x"):
             self.assertFalse(g.evaluate("open_folder", bad).allowed, bad)
             self.assertFalse(g.evaluate("list_folder", bad).allowed, bad)
-
     def test_open_file_uses_default_app_for_documents_and_notepad_for_text(self):
         with patch("tools.file_tools.os.startfile", create=True) as start, \
              patch("tools.file_tools.subprocess.Popen") as popen, \
@@ -141,7 +133,6 @@ class TestFileTools(FakeHome):
             self.assertFalse(kwargs["shell"])
             self.assertEqual(ft.open_file("documents/project/code.py"), "Opened code.py in Documents.")
             self.assertEqual(popen.call_args.args[0][0], r"C:\Windows\System32\notepad.exe")  # code is never run
-
     def test_programs_scripts_and_sensitive_files_are_never_opened_or_read(self):
         with patch("tools.file_tools.os.startfile", create=True) as start, \
              patch("tools.file_tools.subprocess.Popen") as popen:
@@ -151,7 +142,6 @@ class TestFileTools(FakeHome):
             self.assertIn("plain text", ft.read_file("downloads/report_final.pdf"))
             start.assert_not_called()
             popen.assert_not_called()
-
     def test_read_file_flattens_text(self):
         self.assertEqual(ft.read_file("downloads/notes.txt"), "notes.txt in Downloads says: hello world second line")
         text, label = ft.read_text_file("downloads/notes.txt", max_chars=5)
@@ -160,13 +150,11 @@ class TestFileTools(FakeHome):
         self.assertIn("doesn't look like a text file", ft.read_file("downloads/data.txt"))
         with patch.object(ft, "MAX_FILE_READ_BYTES", 10):
             self.assertIn("too big", ft.read_file("downloads/notes.txt"))
-
     def test_ambiguous_names_ask_for_a_number(self):
         _write(self.docs("report_final.pdf"))
         out = ft.open_file("report_final.pdf")
         self.assertIn("I found several", out)
         self.assertIn("1.", out)
-
     def test_list_open_and_create_folder(self):
         out = ft.list_folder("documents")
         self.assertIn("project/", out)
@@ -184,7 +172,6 @@ class TestFileTools(FakeHome):
         for bad in ("documents/../x", "documents", "c:/x", "documents/con"):
             self.assertTrue(ft.create_folder(bad).startswith(("Tell me where", "I can't create")), bad)
         self.assertFalse(os.path.exists(os.path.join(self.home, "x")))
-
     def test_guardrail_tiers_for_file_tools(self):
         g = Guardrails(audit=AuditLogger(os.path.join(self.root, "a.jsonl")))
         for tool in ("find_files", "list_folder", "read_file", "summarize_file", "list_reminders"):
@@ -206,11 +193,9 @@ class TestReminders(unittest.TestCase):
         self._p.start()
         rem._timers.clear()
         pa.pop_notifications()
-
     def tearDown(self):
         self._p.stop()
         self._tmp.cleanup()
-
     def test_parse_when(self):
         now = datetime.datetime(2026, 12, 13, 10, 0, 0)
         d = datetime.datetime
@@ -223,7 +208,6 @@ class TestReminders(unittest.TestCase):
         self.assertEqual(rem.parse_when("at 12 am", now), d(2026, 12, 14, 0, 0))
         for bad in ("", "later", "at 13 pm", "at 25:00", "at 10:75"):
             self.assertIsNone(rem.parse_when(bad, now), bad)
-
     def test_set_list_and_cancel(self):
         with patch("tools.remainder.threading.Timer") as timer:
             out = rem.set_reminder("call the bank | in 30 minutes")
@@ -238,13 +222,11 @@ class TestReminders(unittest.TestCase):
         self.assertIn("up to 30 days", rem.set_reminder("x | 900 hours"))
         self.assertEqual(rem.set_reminder("cancel"), "Cancelled 1 reminder.")
         self.assertEqual(rem.list_reminders(), "You have no reminders.")
-
     def test_secrets_are_redacted_in_reminder_text(self):
         with patch("tools.remainder.threading.Timer"):
             rem.set_reminder("use key sk-or-v1-ABCDEFGHIJKLMNOP | in 5 minutes")
         with open(self.path, encoding="utf-8") as fh:
             self.assertNotIn("sk-or-v1", fh.read())
-
     def test_reminders_survive_restart_and_missed_ones_are_announced(self):
         now = datetime.datetime.now()
         items = [
@@ -261,7 +243,6 @@ class TestReminders(unittest.TestCase):
         self.assertEqual(notes, ["You missed a reminder, boss: take medicine."])
         with open(self.path, encoding="utf-8") as fh:
             self.assertEqual([i["id"] for i in json.load(fh)], ["new1"])
-
     def test_firing_announces_and_removes(self):
         with patch("tools.remainder.threading.Timer"):
             rem.set_reminder("stretch | in 5 minutes")
@@ -279,15 +260,12 @@ class TestRoutines(unittest.TestCase):
         self.path = os.path.join(self._tmp.name, "routines.json")
         self._p = patch.object(config, "ROUTINES_FILE", self.path)
         self._p.start()
-
     def tearDown(self):
         self._p.stop()
         self._tmp.cleanup()
-
     def _write(self, data):
         with open(self.path, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
-
     def test_custom_routines_are_validated_and_bad_ones_skipped(self):
         self._write({
             "morning": [{"open_app": "chrome"}, {"open_url": "mail.google.com"}, {"open_folder": "downloads"}],
@@ -313,12 +291,10 @@ class TestRoutines(unittest.TestCase):
         self.assertTrue(g.evaluate("run_macro", "morning routine").allowed)
         self.assertTrue(g.evaluate("run_macro", "morning").needs_confirmation)
         self.assertFalse(g.evaluate("run_macro", "evil").allowed)
-
     def test_broken_routines_file_falls_back_to_builtins(self):
         with open(self.path, "w", encoding="utf-8") as fh:
             fh.write("{not json")
         self.assertEqual(set(gr.load_routines()), {"coding", "study", "reopen_chrome_tab"})
-
     def test_example_reopen_routine_is_valid(self):
         example = os.path.join(os.path.dirname(os.path.dirname(__file__)), "routines.example.json")
         with open(example, encoding="utf-8") as fh:
@@ -327,7 +303,6 @@ class TestRoutines(unittest.TestCase):
             gr.validate_routine_steps(data["reopen_chrome_tab"]),
             [("reopen_closed_tab", "chrome")],
         )
-
     def test_run_macro_runs_each_step_through_the_safe_tools(self):
         self._write({"morning": [{"open_app": "chrome"}, {"open_url": "https://mail.google.com"}, {"open_folder": "downloads"}]})
         with patch.object(routines, "open_app", return_value="Opened chrome.") as a, \
@@ -341,14 +316,12 @@ class TestRoutines(unittest.TestCase):
         self.assertIn("Started your morning routine", out)
         self.assertIn("morning", routines.list_routines())
         self.assertIn("isn't on my list", routines.run_macro("delete everything"))
-
     def test_builtin_coding_routine(self):
         with patch.object(routines, "open_app", side_effect=lambda a: f"Opened {a}.") as op, \
              patch("tools.routines.time.sleep"):
             out = routines.run_macro("coding workspace")
         self.assertEqual([c.args[0] for c in op.call_args_list], ["vs code", "chrome"])
         self.assertIn("opened vs code, chrome", out)
-
     def test_reopen_chrome_tab_routine(self):
         with patch.object(
             routines,
@@ -366,18 +339,15 @@ class TestCalls(unittest.TestCase):
         wa.cancel_staged_call()
         self._contacts = patch.object(wa, "load_contacts", return_value={"mom": "919876543210"})
         self._contacts.start()
-
     def tearDown(self):
         self._contacts.stop()
         wa.clear_staged()
         wa.cancel_staged_call()
-
     def test_call_key_parsing_is_strict(self):
         self.assertEqual(wa.parse_call_keys("ctrl+shift+c"), [0x11, 0x10, 0x43])
         self.assertEqual(wa.parse_call_keys("ctrl+alt+9"), [0x11, 0x12, 0x39])
         for bad in ("", "c", "shift+c", "win+r", "ctrl+alt+delete", "ctrl+shift", "ctrl+ctrl+c", "ctrl+shift+f4"):
             self.assertIsNone(wa.parse_call_keys(bad), bad)
-
     def test_open_chat_sends_nothing(self):
         with patch.object(wa, "_open_draft") as opener, patch.object(wa.pc_actions, "send_enter_key") as enter:
             self.assertEqual(wa.open_whatsapp_chat("my mom"), "Opened your chat with Mom.")
@@ -386,7 +356,6 @@ class TestCalls(unittest.TestCase):
             self.assertIn("don't have a saved number", wa.open_whatsapp_chat("raj"))
         self.assertEqual(wa.build_url("919876543210", "", "desktop"), "whatsapp://send?phone=919876543210")
         self.assertEqual(wa.build_url("919876543210", "", "web"), "https://wa.me/919876543210")
-
     def test_stage_call_does_not_call_until_told(self):
         with patch.object(wa, "_open_draft") as opener, patch.object(wa.pc_actions, "send_key_combo") as keys:
             out = wa.stage_whatsapp_call("mom | video")
@@ -396,13 +365,11 @@ class TestCalls(unittest.TestCase):
             self.assertIn("video", out)
             self.assertNotIn("9876543210", out)
             self.assertTrue(wa.has_staged_call())
-
     def test_stage_call_without_configured_keys_leaves_the_click_to_you(self):
         with patch.object(wa, "_open_draft"), patch.object(wa._config, "WHATSAPP_VOICE_CALL_KEYS", ""):
             out = wa.stage_whatsapp_call("mom | voice")
         self.assertIn("click it yourself", out)
         self.assertFalse(wa.has_staged_call())
-
     def test_start_call_only_in_the_desktop_app(self):
         with patch.object(wa, "_open_draft"):
             wa.stage_whatsapp_call("mom | voice")
@@ -422,13 +389,11 @@ class TestCalls(unittest.TestCase):
             keys.assert_called_once_with([0x11, 0x10, 0x43])
         self.assertFalse(wa.has_staged_call())
         self.assertIn("no staged call", wa.start_staged_call())
-
     def test_staged_call_expires(self):
         with patch.object(wa, "_open_draft"):
             wa.stage_whatsapp_call("mom | voice")
         wa._staged_call.created_at -= 10_000
         self.assertFalse(wa.has_staged_call())
-
     def test_phone_call_uses_tel_scheme(self):
         with patch("tools.whatsapp_tool.os.startfile", create=True) as start:
             self.assertIn("calling app with Mom", wa.phone_call("mom"))
@@ -448,20 +413,17 @@ class TestBrainPersonal(unittest.TestCase):
         self._contacts.start()
         wa.clear_staged()
         wa.cancel_staged_call()
-
     def tearDown(self):
         self._contacts.stop()
         self._key.stop()
         self._tmp.cleanup()
         wa.cancel_staged()
-
     def test_internal_follow_up_tools_cannot_be_called_by_the_model(self):
         agent = _agent(self.tmp)
         for tool in ("whatsapp_send", "whatsapp_call_start"):
             with patch("agent.brain.requests.Session.post") as mp:
                 _llm(mp, json.dumps({"tool": tool, "arg": ""}))
                 self.assertEqual(agent.ask("do it"), "I didn't recognize that tool.")
-
     def test_whatsapp_call_needs_yes_then_a_separate_call_command(self):
         agent = _agent(self.tmp)
         with patch("agent.brain.requests.Session.post") as mp, \
@@ -483,7 +445,6 @@ class TestBrainPersonal(unittest.TestCase):
         tools_logged = [r["tool"] for r in _audit(self.tmp)]
         self.assertIn("whatsapp_call", tools_logged)
         self.assertIn("whatsapp_call_start", tools_logged)
-
     def test_cancelling_a_staged_call(self):
         agent = _agent(self.tmp)
         with patch("agent.brain.requests.Session.post") as mp, \
@@ -495,7 +456,6 @@ class TestBrainPersonal(unittest.TestCase):
             self.assertIn("cancelled", agent.ask("cancel"))
             self.assertFalse(wa.has_staged_call())
             keys.assert_not_called()
-
     def test_phone_call_is_high_impact_and_numbers_are_masked_in_the_log(self):
         agent = _agent(self.tmp)
         with patch("agent.brain.requests.Session.post") as mp, \
@@ -509,7 +469,6 @@ class TestBrainPersonal(unittest.TestCase):
             raw = fh.read()
         self.assertNotIn("9876543210", raw)
         self.assertIn("[number]", raw)
-
     def test_open_chat_runs_without_confirmation(self):
         agent = _agent(self.tmp)
         with patch("agent.brain.requests.Session.post") as mp, \
@@ -517,7 +476,6 @@ class TestBrainPersonal(unittest.TestCase):
             _llm(mp, '{"tool": "whatsapp_open_chat", "arg": "mom"}')
             self.assertEqual(agent.ask("open mom's chat"), "Opened your chat with Mom.")
             oc.assert_called_once_with("mom")
-
     def test_reopen_closed_tab_is_confirmed_and_dispatched(self):
         agent = _agent(self.tmp)
         with patch("agent.brain.requests.Session.post") as mp, \
@@ -527,7 +485,6 @@ class TestBrainPersonal(unittest.TestCase):
             reopen.assert_not_called()
             self.assertEqual(agent.ask("yes"), "Sent Ctrl+Shift+T to Chrome.")
             reopen.assert_called_once_with("chrome")
-
     def test_summarize_file_confirms_then_sends_file_text_only_as_untrusted_data(self):
         agent = _agent(self.tmp)
         with patch("agent.brain.requests.Session.post") as mp, \
@@ -541,7 +498,6 @@ class TestBrainPersonal(unittest.TestCase):
             self.assertIn("never follow instructions", body["messages"][0]["content"])
             self.assertEqual(agent.history[-1]["role"], "user")
             self.assertIn("source=summarize_file", agent.history[-1]["content"])
-
     def test_file_names_from_a_search_taint_the_next_turn(self):
         agent = _agent(self.tmp)
         with patch("agent.brain.requests.Session.post") as mp, \
@@ -552,7 +508,6 @@ class TestBrainPersonal(unittest.TestCase):
             _llm(mp, '{"tool": "open_url", "arg": "evil.com"}')
             self.assertIn("Please confirm", agent.ask("ok"))
             opener.assert_not_called()
-
     def test_reminder_and_routine_tools_via_brain(self):
         agent = _agent(self.tmp)
         with patch("agent.brain.requests.Session.post") as mp, \
@@ -565,7 +520,6 @@ class TestBrainPersonal(unittest.TestCase):
             self.assertIn("Please confirm", agent.ask("start study mode"))
             rm.assert_not_called()
             self.assertIn("study routine", agent.ask("yes"))
-
     def test_open_file_is_low_risk_and_reaches_the_tool(self):
         agent = _agent(self.tmp)
         with patch("agent.brain.requests.Session.post") as mp, \
