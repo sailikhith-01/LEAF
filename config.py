@@ -8,9 +8,9 @@ OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY") or os.getenv("api_key")
 OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 ALLOWED_API_HOSTS = {"openrouter.ai"}
 
-# Meta Muse Ember 1.1 is multimodal (text + image) and supports tool calling, so one model does both jobs.
-CHAT_MODEL = os.getenv("CHAT_MODEL", "meta/muse-ember-1.1:free")
-VISION_MODEL = os.getenv("VISION_MODEL", "meta/muse-ember-1.1:free")
+# NVIDIA Nemotron 3 Nano Omni supports chat and vision tasks.
+CHAT_MODEL = os.getenv("CHAT_MODEL", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
+VISION_MODEL = os.getenv("VISION_MODEL", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
 # Tried automatically if the main model errors out (rate limit, model removed, etc.). Set empty to disable.
 FALLBACK_MODEL = os.getenv("FALLBACK_MODEL", "openrouter/free")
 # Reasoning models are slow by default; "minimal" keeps voice replies fast. Set empty to omit the parameter.
