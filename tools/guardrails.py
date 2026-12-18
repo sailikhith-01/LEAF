@@ -31,6 +31,7 @@ from config import (
     CONFIRM_EXTRA_TOOLS,
     FILE_FOLDER_NAMES,
     MAX_ROUTINE_STEPS,
+    SPEECH_LANGUAGES,
     MAX_TOOL_STEPS_PER_TURN,
 )
 
@@ -76,6 +77,7 @@ TOOL_TIERS: dict[str, RiskTier] = {
     "open_folder": RiskTier.LOW_RISK_UI,
     "create_folder": RiskTier.LOW_RISK_UI,
     "set_reminder": RiskTier.LOW_RISK_UI,
+    "set_language": RiskTier.LOW_RISK_UI,
     "whatsapp_open_chat": RiskTier.LOW_RISK_UI,
     # HIGH_IMPACT: can destroy work, act as you, or reach other people. Always confirmed.
     "close_app": RiskTier.HIGH_IMPACT,
@@ -555,6 +557,9 @@ class Guardrails:
             recipient, _, kind = arg.partition("|")
             if not recipient.strip() or kind.strip().lower() not in {"", "voice", "video"}:
                 return "I need a recipient and either voice or video."
+        elif tool == "set_language":
+            if arg.strip().lower() not in {*SPEECH_LANGUAGES, "auto"}:
+                return "I can listen in English, Hindi, Telugu, Japanese, or automatic."
         elif tool == "set_reminder":
             if "|" not in arg:
                 return "I need the reminder and when."

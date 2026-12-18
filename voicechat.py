@@ -3,11 +3,23 @@ import threading
 import time
 
 from agent.brain import LeafAgent
-from audio import calibrate_mic, listen_with_alternatives, listen_with_status, speak, stop_speaking
+from agent.confirmation import classify_confirmation
+from agent.latency import TurnTimer
+from audio import (
+    calibrate_mic,
+    last_timings,
+    listen_with_alternatives,
+    listen_with_status,
+    speak,
+    stop_speaking,
+    warm_up_async,
+)
 from config import (
     CONFIRM_LISTEN_LIMIT_SEC,
     CONFIRM_MAX_RETRIES,
     CONFIRM_POST_TTS_SETTLE_SEC,
+    SHOW_TIMINGS,
+    STREAM_REPLIES,
 )
 from tools.remainder import restore_reminders
 from ui.overlay_ui import LeafUI
@@ -102,12 +114,15 @@ def run_active_session(
             if tapped:
                 candidates, status = [tapped], "ok"
             else:
+                kind = agent.pending_kind
                 candidates, status = listen_with_alternatives(
                     ui,
                     phrase_time_limit=CONFIRM_LISTEN_LIMIT_SEC,
                     stop_check=stop_check,
                     short_utterance=True,
                     interrupt_check=lambda: _button_waiting(ui),
+                    # if the local model's answer isn't clearly yes/no, Google gets a second try
+                    accept=lambda texts: classify_confirmation(texts, kind) is not None,
                 )
                 if status == "interrupted":
                     tapped = _button_answer(ui)
@@ -159,11 +174,34 @@ def run_active_session(
             break
 
         ui.set_state("thinking", "THINKING")
-        response = agent.answer_confirmation(candidates) if pending else agent.ask(query)
+        timer = TurnTimer()
+        heard = last_timings()
+        if heard.get("recognize_sec"):
+            timer.set("hear", heard["recognize_sec"], heard.get("engine", ""))
+        first_word = {"seen": False}
+
+        def on_sentence(sentence: str) -> None:
+            if not first_word["seen"]:
+                first_word["seen"] = True
+                timer.lap("think")
+            speak(sentence, ui, stop_check=stop_check)
+
+        if pending:
+            response, already_spoken = agent.answer_confirmation(candidates), False
+        elif STREAM_REPLIES:
+            response, already_spoken = agent.ask_streaming(query, on_sentence=on_sentence)
+        else:
+            response, already_spoken = agent.ask(query), False
         _drain_buttons(ui)  # a late tap must never answer the NEXT question
         if stop_check():
             break
-        speak(response, ui, stop_check=stop_check)
+        if not first_word["seen"]:
+            timer.lap("think")
+        if not already_spoken:
+            speak(response, ui, stop_check=stop_check)
+        timer.lap("speak")
+        if SHOW_TIMINGS:
+            print(f"Timing | {timer.summary()}")
         if not agent.has_pending_action:
             time.sleep(0.1)
 
@@ -202,6 +240,8 @@ def main() -> None:
     active_event = threading.Event()
     exit_event = threading.Event()
     agent = LeafAgent()
+    warm_up_async()   # load the local speech model in the background
+    agent.warm_up()   # open the connection to the model in the background
     try:
         restore_reminders()  # re-arm saved reminders; missed ones are announced at the first Start
     except Exception as exc:

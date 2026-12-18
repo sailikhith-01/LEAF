@@ -261,7 +261,7 @@ class TestBrainGuardrails(unittest.TestCase):
             self.assertIn("cancelled", agent.ask("uhh"))
             self.assertFalse(agent.has_pending_action)
             closer.assert_not_called()
-            self.assertEqual(mp.call_count, 1)                   # unclear answers never hit the LLM
+            self.assertEqual(mp.call_count, 0)                   # "close notepad" is a fast-path command; unclear answers never hit the LLM either
         self.assertTrue(any(r["outcome"] == "cancelled" for r in _audit_rows(self.tmp)))
     def test_confirmation_normalizes_short_affirmative_and_negative_replies(self):
         agent = _agent(self.tmp)

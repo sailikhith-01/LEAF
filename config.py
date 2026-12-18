@@ -1,6 +1,13 @@
 import os
 from dotenv import load_dotenv
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
@@ -8,9 +15,9 @@ OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY") or os.getenv("api_key")
 OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 ALLOWED_API_HOSTS = {"openrouter.ai"}
 
-# NVIDIA Nemotron 3 Nano Omni supports chat and vision tasks.
-CHAT_MODEL = os.getenv("CHAT_MODEL", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
-VISION_MODEL = os.getenv("VISION_MODEL", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
+# Meta Muse Ember 1.1 is multimodal (text + image) and supports tool calling, so one model does both jobs.
+CHAT_MODEL = os.getenv("CHAT_MODEL", "meta/muse-ember-1.1:free")
+VISION_MODEL = os.getenv("VISION_MODEL", "meta/muse-ember-1.1:free")
 # Tried automatically if the main model errors out (rate limit, model removed, etc.). Set empty to disable.
 FALLBACK_MODEL = os.getenv("FALLBACK_MODEL", "openrouter/free")
 # Reasoning models are slow by default; "minimal" keeps voice replies fast. Set empty to omit the parameter.
@@ -23,7 +30,7 @@ MAX_HISTORY_MESSAGES = 20
 MAX_OUTPUT_CHARS = 1500
 MIN_REQUEST_INTERVAL_SEC = 1.0
 MAX_REQUESTS_PER_MINUTE = 20
-MAX_LLM_TOKENS = 400  # short replies = faster speech start
+MAX_LLM_TOKENS = int(os.getenv("MAX_LLM_TOKENS", "200"))  # short replies = faster speech start
 
 # ---- Guardrails --------------------------------------------------------------------
 MAX_TOOL_STEPS_PER_TURN = 3          # hard cap on tool calls per spoken request
@@ -98,5 +105,31 @@ STT_ENERGY_THRESHOLD_MAX = 4000
 STT_DEBUG = os.getenv("STT_DEBUG", "").strip().lower() in {"1", "true", "yes"}
 TTS_RATE = 190
 
+# ---- Speed ---------------------------------------------------------------------------------
+FAST_PATH = _env_bool("FAST_PATH", True)            # run simple commands locally, no model call
+STREAM_REPLIES = _env_bool("STREAM_REPLIES", True)  # speak the first sentence while the rest is still coming
+SHOW_TIMINGS = _env_bool("SHOW_TIMINGS", True)      # print where the time went after every reply
+
+# ---- Speech engines --------------------------------------------------------------------------
+# Tried in order. "whisper" = faster-whisper on this PC (offline); "google" = free web recognizer.
+STT_ENGINES = tuple(e.strip().lower() for e in os.getenv("STT_ENGINES", "whisper,google").split(",") if e.strip())
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")              # base = faster, small = more accurate
+WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
+WHISPER_CPU_THREADS = int(os.getenv("WHISPER_CPU_THREADS", "0"))  # 0 = library default
+WHISPER_LANGUAGES = tuple(l.strip().lower() for l in os.getenv("WHISPER_LANGUAGES", "en,hi,te,ja").split(",") if l.strip())
+WHISPER_PROMPT = os.getenv(
+    "WHISPER_PROMPT",
+    "LEAF, WhatsApp, Chrome, Notepad, VS Code, open, close, minimize, maximize, volume, timer, reminder, note, yes, no, send, call, cancel.",
+)
+WHISPER_CONFIRM_PROMPT = "yes, no, send, call, cancel."
+# Voice-switchable listening languages: name -> (Google code, Whisper code). "auto" = detect among WHISPER_LANGUAGES.
+SPEECH_LANGUAGES = {
+    "english": ("en-IN", "en"),
+    "hindi": ("hi-IN", "hi"),
+    "telugu": ("te-IN", "te"),
+    "japanese": ("ja-JP", "ja"),
+}
+DEFAULT_SPEECH_LANGUAGE = os.getenv("DEFAULT_SPEECH_LANGUAGE", "auto").strip().lower()
+
 # LLM history window sent per turn (system prompt + last N messages)
-LLM_CONTEXT_MESSAGES = 6
+LLM_CONTEXT_MESSAGES = int(os.getenv("LLM_CONTEXT_MESSAGES", "4"))

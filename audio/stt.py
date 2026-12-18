@@ -1,6 +1,8 @@
 import re
+import threading
 import time
 import speech_recognition as sr
+from audio import whisper_stt
 from security import redact_secrets, sanitize_text
 from config import (
     MAX_INPUT_CHARS,
@@ -12,7 +14,10 @@ from config import (
     STT_CONFIRMATION_PHRASE_THRESHOLD_SEC,
     STT_CONFIRMATION_SLICE_SEC,
     STT_CONFIRMATION_TIMEOUT_SEC,
+    DEFAULT_SPEECH_LANGUAGE,
+    SPEECH_LANGUAGES,
     STT_DEBUG,
+    STT_ENGINES,
     STT_ENERGY_THRESHOLD_MAX,
     STT_ENERGY_THRESHOLD_MIN,
     STT_LANGUAGE,
@@ -29,6 +34,48 @@ _recognizer.pause_threshold = STT_PAUSE_THRESHOLD_SEC
 _recognizer.non_speaking_duration = STT_NON_SPEAKING_DURATION_SEC
 _recognizer.dynamic_energy_threshold = True
 _calibrated = False
+_language_mode = DEFAULT_SPEECH_LANGUAGE if DEFAULT_SPEECH_LANGUAGE in SPEECH_LANGUAGES else "auto"
+_timings = {"engine": "", "recognize_sec": 0.0}
+_warned: set[str] = set()
+
+
+def set_language(name: str) -> str:
+    """Choose what you will speak: english, hindi, telugu, japanese, or auto (detect among your languages)."""
+    global _language_mode
+    key = (name or "").strip().lower()
+    if key in {"auto", "automatic", "detect", "any"}:
+        _language_mode = "auto"
+        return "Okay, I'll detect your language automatically."
+    if key in SPEECH_LANGUAGES:
+        _language_mode = key
+        return f"Okay, I'll listen for {key.title()}."
+    return "I can listen in English, Hindi, Telugu, Japanese, or automatic."
+
+
+def get_language() -> str:
+    return _language_mode
+
+
+def last_timings() -> dict:
+    """{'engine': 'whisper'|'google', 'recognize_sec': float} for the most recent phrase."""
+    return dict(_timings)
+
+
+def warm_up_async() -> threading.Thread | None:
+    """Load the local speech model in the background so your first command isn't slow."""
+    if "whisper" not in STT_ENGINES:
+        return None
+
+    def _load() -> None:
+        started = time.monotonic()
+        if whisper_stt.warm_up():
+            print(f"Speech model ready ({time.monotonic() - started:.1f}s).")
+        else:
+            print(f"Local speech model not used: {whisper_stt.unavailable_reason() or 'load failed'}. Using Google.")
+
+    thread = threading.Thread(target=_load, daemon=True)
+    thread.start()
+    return thread
 
 
 def calibrate_mic(duration: float = STT_AMBIENT_DURATION_SEC, force: bool = False) -> bool:
@@ -77,13 +124,18 @@ def _clean(raw: str) -> str:
     return redact_secrets(sanitize_text(raw, max_length=MAX_INPUT_CHARS)).lower()
 
 
-def _recognize(audio, short_utterance: bool) -> list[str]:
-    """Return ranked transcripts (best first). Raises sr.UnknownValueError / sr.RequestError."""
+def _google_language() -> str:
+    return SPEECH_LANGUAGES[_language_mode][0] if _language_mode in SPEECH_LANGUAGES else STT_LANGUAGE
+
+
+def _recognize_google(audio, short_utterance: bool) -> list[str]:
+    """Ranked transcripts (best first). Raises sr.UnknownValueError / sr.RequestError."""
+    language = _google_language()
     if not short_utterance:
-        text = _clean(_recognizer.recognize_google(audio, language=STT_LANGUAGE))
+        text = _clean(_recognizer.recognize_google(audio, language=language))
         return [text] if text else []
     padded = _pad_with_silence(audio, STT_SHORT_AUDIO_PAD_SEC)
-    result = _recognizer.recognize_google(padded, language=STT_LANGUAGE, show_all=True)
+    result = _recognizer.recognize_google(padded, language=language, show_all=True)
     if isinstance(result, str):  # some versions/mocks return the best string directly
         text = _clean(result)
         return [text] if text else []
@@ -99,14 +151,62 @@ def _recognize(audio, short_utterance: bool) -> list[str]:
     return texts
 
 
+def _recognize_whisper(audio, short_utterance: bool) -> list[str]:
+    engine = whisper_stt.get_engine()  # raises WhisperUnavailable -> caller falls back to Google
+    return [t for t in (_clean(x) for x in engine.transcribe(audio, short_utterance, _language_mode)) if t]
+
+
+def _recognize(audio, short_utterance: bool, accept=None) -> list[str]:
+    """Run the engines in STT_ENGINES order and merge their transcripts (best first).
+
+    The next engine is only asked if the previous one heard nothing, or `accept(candidates)` says its answer
+    isn't good enough (for yes/no: "that isn't clearly a yes or a no"). Raises sr.UnknownValueError /
+    sr.RequestError only if no engine produced anything.
+    """
+    candidates: list[str] = []
+    last_error: Exception | None = None
+    for engine in STT_ENGINES or ("google",):
+        try:
+            if engine == "whisper":
+                texts = _recognize_whisper(audio, short_utterance)
+            elif engine == "google":
+                texts = _recognize_google(audio, short_utterance)
+            else:
+                continue
+        except whisper_stt.WhisperUnavailable as exc:
+            if "whisper" not in _warned:
+                _warned.add("whisper")
+                print(f"Local speech model unavailable ({exc}). Using Google.")
+            continue
+        except (sr.UnknownValueError, sr.RequestError) as exc:
+            last_error = exc
+            continue
+        for text in texts:
+            if text and text not in candidates:
+                candidates.append(text)
+        if candidates:
+            _timings["engine"] = engine
+            if accept is None or accept(candidates):
+                break
+    if candidates:
+        return candidates
+    if last_error is not None:
+        raise last_error
+    return []
+
+
 def listen_with_alternatives(
     ui=None,
     phrase_time_limit: int | None = None,
     stop_check=None,
     short_utterance: bool = False,
     interrupt_check=None,
+    accept=None,
 ) -> tuple[list[str], str]:
     """Listen from the default microphone. Returns (ranked_transcripts, status_code).
+
+    accept(texts) -> bool lets the caller say "that transcript isn't good enough", which makes the next
+    engine (Google after Whisper) get a try. The yes/no loop uses it.
 
     short_utterance=True is the yes/no profile: it keeps the mic threshold just above the room noise (never
     below it), accepts very short words, pads the clip with silence and asks Google for every alternative.
@@ -190,8 +290,11 @@ def listen_with_alternatives(
         _debug("listen timed out before speech was detected")
         return [], "timeout"
 
+    started = time.monotonic()
+    _timings["engine"] = ""
     try:
-        texts = _recognize(audio, short_utterance)
+        texts = _recognize(audio, short_utterance, accept)
+        _timings["recognize_sec"] = time.monotonic() - started
     except sr.UnknownValueError:
         _debug("speech was not recognized")
         return [], "unrecognized"
@@ -214,6 +317,7 @@ def listen_with_status(
     stop_check=None,
     short_utterance: bool = False,
     interrupt_check=None,
+    accept=None,
 ) -> tuple[str, str]:
     """Like listen_with_alternatives but returns only the best transcript: (text, status_code)."""
     texts, status = listen_with_alternatives(
@@ -222,6 +326,7 @@ def listen_with_status(
         stop_check=stop_check,
         short_utterance=short_utterance,
         interrupt_check=interrupt_check,
+        accept=accept,
     )
     return (texts[0] if texts else ""), status
 

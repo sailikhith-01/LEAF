@@ -8,16 +8,6 @@
 
     {"open_folder": "downloads"}
 
-  ],
-
-  "assignment": [
-
-    {"open_app": "word"},
-
-    {"open_folder": "documents/College"},
-
-    {"open_url": "https://classroom.google.com"}
-
   ]
 
 }

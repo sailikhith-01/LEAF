@@ -10,3 +10,5 @@ pyjokes>=0.6
 pywin32>=306
 psutil>=5.9
 pyperclip>=1.8
+faster-whisper>=1.0.3
+numpy>=1.24

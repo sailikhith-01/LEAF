@@ -390,7 +390,7 @@ class TestLatencyAndSessionLifecycleFixes(unittest.TestCase):
 
         mock_agent = MagicMock()
         mock_agent.has_pending_action = False
-        mock_agent.ask.return_value = "The time is 11:55 PM."
+        mock_agent.ask_streaming.return_value = ("The time is 11:55 PM.", False)
 
         with patch("voicechat.calibrate_mic", return_value=True), \
              patch("voicechat.speak", side_effect=fake_speak), \
@@ -411,7 +411,7 @@ class TestLatencyAndSessionLifecycleFixes(unittest.TestCase):
         agent.answer_confirmation.return_value = "Closed notepad."
         calls = []
 
-        def fake_listen(_ui=None, phrase_time_limit=None, stop_check=None, short_utterance=False, interrupt_check=None):
+        def fake_listen(_ui=None, phrase_time_limit=None, stop_check=None, short_utterance=False, interrupt_check=None, accept=None):
             calls.append((phrase_time_limit, short_utterance, callable(interrupt_check)))
             if len(calls) == 1:
                 return ["yeah", "yes"], "ok"
@@ -427,6 +427,7 @@ class TestLatencyAndSessionLifecycleFixes(unittest.TestCase):
         sleep.assert_any_call(CONFIRM_POST_TTS_SETTLE_SEC)
         agent.answer_confirmation.assert_called_once_with(["yeah", "yes"])
         agent.ask.assert_not_called()
+        agent.ask_streaming.assert_not_called()
         ui.show_confirm_buttons.assert_called()
 
     def test_button_tap_answers_the_question_without_listening(self):
@@ -460,7 +461,7 @@ class TestLatencyAndSessionLifecycleFixes(unittest.TestCase):
         agent.has_pending_action = True
         listen_count = 0
 
-        def fake_listen(_ui=None, phrase_time_limit=None, stop_check=None, short_utterance=False, interrupt_check=None):
+        def fake_listen(_ui=None, phrase_time_limit=None, stop_check=None, short_utterance=False, interrupt_check=None, accept=None):
             nonlocal listen_count
             listen_count += 1
             if listen_count == 1:
