@@ -30,7 +30,7 @@ MAX_HISTORY_MESSAGES = 20
 MAX_OUTPUT_CHARS = 1500
 MIN_REQUEST_INTERVAL_SEC = 1.0
 MAX_REQUESTS_PER_MINUTE = 20
-MAX_LLM_TOKENS = int(os.getenv("MAX_LLM_TOKENS", "200"))  # short replies = faster speech start
+MAX_LLM_TOKENS = int(os.getenv("MAX_LLM_TOKENS", "400"))  # reasoning models spend part of this before they answer  # short replies = faster speech start
 
 # ---- Guardrails --------------------------------------------------------------------
 MAX_TOOL_STEPS_PER_TURN = 3          # hard cap on tool calls per spoken request
@@ -109,6 +109,7 @@ TTS_RATE = 190
 FAST_PATH = _env_bool("FAST_PATH", True)            # run simple commands locally, no model call
 STREAM_REPLIES = _env_bool("STREAM_REPLIES", True)  # speak the first sentence while the rest is still coming
 SHOW_TIMINGS = _env_bool("SHOW_TIMINGS", True)      # print where the time went after every reply
+LLM_DEBUG = _env_bool("LLM_DEBUG", False)           # print what the model call did (empty replies, fallbacks)
 
 # ---- Speech engines --------------------------------------------------------------------------
 # Tried in order. "whisper" = faster-whisper on this PC (offline); "google" = free web recognizer.

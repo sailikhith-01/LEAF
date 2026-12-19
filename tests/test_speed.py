@@ -440,3 +440,180 @@ class TestMultilingualYesNo(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------------------------
+# Regression tests for: "model sent an empty response" on simple commands, and WhatsApp contacts
+# ---------------------------------------------------------------------------------------------
+class TestWhisperPunctuationAndOtherScripts(unittest.TestCase):
+    def test_trailing_full_stops_and_question_marks_do_not_break_commands(self):
+        for text, expected in {
+            "Open Google.": [("open_url", "google.com")],
+            "Open Chrome.": [("open_app", "chrome")],
+            "What time is it?": [("get_time", "")],
+            "Set a timer for 5 minutes.": [("set_timer", "5 minutes")],
+            "Volume up.": [("media_control", "volume up")],
+            "Close Notepad.": [("close_app", "notepad")],
+            "Open github.com.": [("open_url", "github.com")],
+            "Open downloads.": [("open_folder", "downloads")],
+        }.items():
+            self.assertEqual(match(text), expected, text)
+
+    def test_app_and_site_names_written_in_hindi_telugu_or_japanese(self):
+        self.assertEqual(match("ओपन गूगल"), [("open_url", "google.com")])
+        self.assertEqual(match("क्रोम खोलो"), [("open_app", "chrome")])
+        self.assertEqual(match("గూగుల్ తెరువు"), [("open_url", "google.com")])
+        self.assertEqual(match("グーグルを開いて"), [("open_url", "google.com")])
+        self.assertEqual(match("メモ帳を開いて"), [("open_app", "notepad")])
+
+    def test_whatsapp_chat_phrases(self):
+        for text, name in {
+            "open mom's chat": "mom", "Open Mom's chat.": "mom", "open chat with rahul": "rahul",
+            "open rahul on whatsapp": "rahul", "open the contact priya sharma": "priya sharma",
+            "whatsapp mom": "mom", "open rahul sharma chat": "rahul sharma",
+        }.items():
+            self.assertEqual(match(text), [("whatsapp_open_chat", name)], text)
+        self.assertEqual(match("open whatsapp"), [("open_app", "whatsapp")])
+        self.assertEqual(match("open whatsapp web"), [("open_url", "web.whatsapp.com")])
+        self.assertIsNone(match("whatsapp"))
+
+
+class TestEmptyModelReplies(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._key = patch("agent.brain.OPENROUTER_API_KEY", "test-key")
+        self._key.start()
+        self.agent = _agent(self._tmp.name)
+
+    def tearDown(self):
+        self._key.stop()
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _empty(finish=None, reasoning=False):
+        chunk = {"choices": [{"delta": {"reasoning": "thinking..."} if reasoning else {}, "finish_reason": finish}]}
+        return _stream_response([b": OPENROUTER PROCESSING", ("data: " + json.dumps(chunk)).encode(), b"data: [DONE]"])
+
+    def test_out_of_tokens_while_thinking_is_retried_with_a_bigger_budget(self):
+        replies = [self._empty("length", reasoning=True), _stream_response(_sse("Hello boss."))]
+        with patch("agent.brain.MAX_LLM_TOKENS", 400), patch("agent.brain.requests.Session.post", side_effect=replies) as mp:
+            text, already = self.agent.ask_streaming("hello there")
+        self.assertEqual((text, already), ("Hello boss.", True))
+        self.assertEqual([c.kwargs["json"]["max_tokens"] for c in mp.call_args_list], [400, 1200])
+
+    def test_an_empty_reply_falls_back_to_the_second_model(self):
+        replies = [self._empty("stop"), _stream_response(_sse("From the backup."))]
+        with patch("agent.brain.CHAT_MODEL", "primary:free"), patch("agent.brain.FALLBACK_MODEL", "openrouter/free"), \
+             patch("agent.brain.requests.Session.post", side_effect=replies) as mp:
+            text, already = self.agent.ask_streaming("hello there")
+        self.assertEqual((text, already), ("From the backup.", True))
+        self.assertEqual([c.kwargs["json"]["model"] for c in mp.call_args_list], ["primary:free", "openrouter/free"])
+
+    def test_when_every_model_is_empty_the_message_is_clear_and_not_a_crash(self):
+        with patch("agent.brain.requests.Session.post", side_effect=lambda **kw: self._empty("stop")):
+            text, already = self.agent.ask_streaming("hello there")
+        self.assertEqual(text, "The model didn't answer that time, boss. Please ask me again.")
+        self.assertFalse(already)
+
+    def test_the_default_token_budget_is_big_enough_for_reasoning_models(self):
+        import config
+        self.assertGreaterEqual(config.MAX_LLM_TOKENS, 400)
+
+    def test_a_simple_command_with_whisper_punctuation_never_reaches_the_model(self):
+        with patch("agent.brain.requests.Session.post") as mp, patch("agent.brain.open_url", return_value="Opened google.com in a new tab.") as opener:
+            text, already = self.agent.ask_streaming("Open Google.")
+        self.assertEqual((text, already), ("Opened google.com in a new tab.", False))
+        opener.assert_called_once_with("google.com")
+        mp.assert_not_called()
+
+
+class TestWhatsAppContacts(unittest.TestCase):
+    def setUp(self):
+        import tools.whatsapp_tool as wa
+        self.wa = wa
+        self._tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self._tmp.name, "contacts.json")
+        self._p = patch.object(wa, "CONTACTS_FILE", self.path)
+        self._p.start()
+        self._env = patch.dict(os.environ, {"LEAF_CONTACTS": ""})
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+        self._p.stop()
+        self._tmp.cleanup()
+
+    def write(self, data):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(data if isinstance(data, str) else json.dumps(data))
+
+    def test_first_name_or_possessive_finds_the_saved_full_name(self):
+        self.write({"Rahul Sharma": "+91 98765 43210", "Mom": "+919812345678"})
+        for spoken in ("rahul", "Rahul's chat", "my rahul", "Rahul Sharma", "the rahul sharma contact", "sharma"):
+            self.assertEqual(self.wa.resolve_recipient(spoken), ("919876543210", "Rahul Sharma"), spoken)
+        self.assertEqual(self.wa.resolve_recipient("Mom's chat on WhatsApp"), ("919812345678", "Mom"))
+
+    def test_two_matches_asks_which_one_and_never_picks(self):
+        self.write({"Rahul Sharma": "+919876543210", "Rahul Verma": "+919811111111"})
+        with self.assertRaises(self.wa.WhatsAppError) as ctx:
+            self.wa.resolve_recipient("rahul")
+        self.assertIn("Rahul Sharma", str(ctx.exception))
+        self.assertIn("Which one?", str(ctx.exception))
+        self.assertEqual(self.wa.resolve_recipient("rahul verma")[0], "919811111111")
+
+    def test_a_number_without_country_code_is_reported_not_silently_ignored(self):
+        self.write({"Priya": "9812345678", "Mom": 919812345678, "Dad": "+919800000000"})
+        with self.assertRaises(self.wa.WhatsAppError) as ctx:
+            self.wa.resolve_recipient("priya")
+        self.assertIn("plus sign and country code", str(ctx.exception))
+        with self.assertRaises(self.wa.WhatsAppError):
+            self.wa.resolve_recipient("mom")                        # a bare JSON number has no +
+        self.assertEqual(self.wa.resolve_recipient("dad")[0], "919800000000")
+        good, bad, _ = self.wa.contacts_report()
+        self.assertEqual(sorted(good), ["dad"])
+        self.assertEqual(sorted(bad), ["mom", "priya"])
+
+    def test_a_broken_or_missing_contacts_file_is_explained(self):
+        self.write('{"mom": "+919812345678",}')
+        with self.assertRaises(self.wa.WhatsAppError) as ctx:
+            self.wa.resolve_recipient("mom")
+        self.assertIn("isn't valid JSON", str(ctx.exception))
+        os.remove(self.path)
+        with self.assertRaises(self.wa.WhatsAppError) as ctx:
+            self.wa.resolve_recipient("mom")
+        self.assertIn("can't find your contacts file", str(ctx.exception))
+
+    def test_contacts_from_the_environment_still_work(self):
+        self.write({})
+        with patch.dict(os.environ, {"LEAF_CONTACTS": "mom=+919812345678;dad=+919800000000"}):
+            self.assertEqual(self.wa.resolve_recipient("Dad's chat")[0], "919800000000")
+
+    def test_close_spellings_are_only_used_to_open_a_chat(self):
+        self.write({"Rahul": "+919876543210"})
+        self.assertEqual(self.wa.resolve_recipient("rahool", fuzzy=True)[0], "919876543210")
+        with self.assertRaises(self.wa.WhatsAppError):
+            self.wa.resolve_recipient("rahool")                       # sending / calling never guesses
+        self.assertEqual(self.wa.stage_whatsapp_message("rahool | hi").startswith("I don't have a saved number"), True)
+
+    def test_open_chat_says_which_way_it_opened(self):
+        self.write({"Mom": "+919812345678"})
+        with patch.object(self.wa, "_open_draft", return_value="desktop"):
+            self.assertEqual(self.wa.open_whatsapp_chat("mom's chat"), "Opened your chat with Mom.")
+        with patch.object(self.wa, "_open_draft", return_value="web"):
+            self.assertIn("in the browser", self.wa.open_whatsapp_chat("mom"))
+
+    def test_open_draft_falls_back_to_the_browser_and_reports_it(self):
+        with patch("tools.whatsapp_tool.os.startfile", create=True, side_effect=OSError("no handler")), \
+             patch("tools.whatsapp_tool.webbrowser.open") as browser:
+            self.assertEqual(self.wa._open_draft("919812345678", ""), "web")
+            self.assertEqual(browser.call_args.args[0], "https://wa.me/919812345678")
+        with patch("tools.whatsapp_tool.os.startfile", create=True) as start:
+            self.assertEqual(self.wa._open_draft("919812345678", ""), "desktop")
+            start.assert_called_once_with("whatsapp://send?phone=919812345678")
+
+    def test_open_chat_command_end_to_end_through_the_fast_path(self):
+        self.write({"Rahul Sharma": "+919876543210"})
+        agent = _agent(self._tmp.name)
+        with patch("agent.brain.OPENROUTER_API_KEY", None), patch.object(self.wa, "_open_draft", return_value="desktop") as opener:
+            self.assertEqual(agent.ask("Open Rahul's chat."), "Opened your chat with Rahul Sharma.")
+            opener.assert_called_once_with("919876543210", "")

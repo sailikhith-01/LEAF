@@ -21,6 +21,7 @@ from config import (
     CONFIRM_MAX_RETRIES,
     FALLBACK_MODEL,
     LLM_CONTEXT_MESSAGES,
+    LLM_DEBUG,
     LLM_REASONING_EFFORT,
     MAX_FILE_SUMMARY_CHARS,
     MAX_HISTORY_MESSAGES,
@@ -164,6 +165,10 @@ class _Pending:
     tainted: bool = False
     created_at: float = field(default_factory=time.monotonic)
     attempts: int = 0
+
+
+class _EmptyModelReply(RuntimeError):
+    """The model answered, but with no text."""
 
 
 class LeafAgent:
@@ -672,18 +677,25 @@ class LeafAgent:
 
     # ----- streaming: speak the first sentence while the rest is still being written ------------
     def _stream_deltas(self, api_url: str, messages: list[dict]):
-        """Yield text pieces from the model. Falls back to FALLBACK_MODEL only before the first piece arrives."""
+        """Yield text pieces from the model.
+
+        Tries CHAT_MODEL, then FALLBACK_MODEL, before the first piece arrives. A reply with no text at all (a
+        busy free model, or a reasoning model that used its whole token budget thinking) is treated as a failure:
+        it is retried once with a bigger budget and then handed to the fallback, never spoken as "empty".
+        """
         if self._cancel_event.is_set():
             self._cancel_event.clear()
             self._http_session = requests.Session()
-        models = [CHAT_MODEL]
+        attempts = deque([(CHAT_MODEL, MAX_LLM_TOKENS, 20)])
         if FALLBACK_MODEL and FALLBACK_MODEL != CHAT_MODEL:
-            models.append(FALLBACK_MODEL)
+            attempts.append((FALLBACK_MODEL, MAX_LLM_TOKENS, 12))
+        retried_bigger = False
         last_exc: Exception | None = None
-        for idx, model in enumerate(models):
+        while attempts:
             if self._cancel_event.is_set():
                 return
-            body = {"model": model, "messages": messages, "max_tokens": MAX_LLM_TOKENS, "temperature": 0.7, "stream": True}
+            model, tokens, timeout = attempts.popleft()
+            body = {"model": model, "messages": messages, "max_tokens": tokens, "temperature": 0.7, "stream": True}
             if LLM_REASONING_EFFORT:
                 body["reasoning"] = {"effort": LLM_REASONING_EFFORT}
             try:
@@ -691,15 +703,17 @@ class LeafAgent:
                     url=api_url,
                     headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"},
                     json=body,
-                    timeout=20 if idx == 0 else 12,
+                    timeout=timeout,
                     allow_redirects=False,
                     stream=True,
                 )
                 resp.raise_for_status()
             except Exception as exc:
                 last_exc = exc
+                if LLM_DEBUG:
+                    print(f"LLM: {model} failed to start ({type(exc).__name__})")
                 continue
-            got_any = False
+            got_any, finish = False, None
             try:
                 for raw in resp.iter_lines():
                     if self._cancel_event.is_set():
@@ -709,28 +723,41 @@ class LeafAgent:
                         continue  # blank keep-alives and ": OPENROUTER PROCESSING" comments
                     data = line[5:].strip()
                     if data == "[DONE]":
-                        return
+                        break
                     try:
                         chunk = json.loads(data)
                     except ValueError:
                         continue
-                    if isinstance(chunk, dict) and chunk.get("error"):
+                    if not isinstance(chunk, dict):
+                        continue
+                    if chunk.get("error"):
                         raise RuntimeError("model stream error")
-                    for choice in (chunk.get("choices") or []) if isinstance(chunk, dict) else []:
+                    for choice in chunk.get("choices") or []:
+                        finish = choice.get("finish_reason") or finish
                         piece = (choice.get("delta") or {}).get("content")
                         if isinstance(piece, str) and piece:
                             got_any = True
                             yield piece
-                return
             except Exception as exc:
                 if got_any:
                     return  # keep what we already have rather than starting over
                 last_exc = exc
+                if LLM_DEBUG:
+                    print(f"LLM: {model} stream failed ({type(exc).__name__})")
+                continue
             finally:
                 try:
                     resp.close()
                 except Exception:
                     pass
+            if got_any:
+                return
+            if LLM_DEBUG:
+                print(f"LLM: {model} sent no text (finish_reason={finish}, max_tokens={tokens})")
+            last_exc = _EmptyModelReply("the model sent no text")
+            if finish == "length" and not retried_bigger:
+                retried_bigger = True  # it ran out of tokens while thinking: same model, bigger budget
+                attempts.appendleft((model, tokens * 3, timeout + 10))
         raise last_exc if last_exc else RuntimeError("request cancelled")
 
     def _flush_sentences(self, buffer: str, emitted: int, final: bool, on_sentence, spoken: list[str]) -> int:
@@ -774,12 +801,14 @@ class LeafAgent:
                     mode = "tool" if head[0] in "{`" else "chat"
                 if mode == "chat":
                     emitted = self._flush_sentences(buffer, emitted, False, on_sentence, spoken)
+        except _EmptyModelReply:
+            return "The model didn't answer that time, boss. Please ask me again.", False
         except Exception:
             if not buffer.strip():
                 return "Sorry boss, I ran into a connection or response error.", False
         reply = buffer.strip()
         if not reply:
-            return "Sorry boss, the model sent an empty response.", False
+            return "The model didn't answer that time, boss. Please ask me again.", False
         try:
             if mode == "tool":
                 steps, error = self._parse_steps(reply)

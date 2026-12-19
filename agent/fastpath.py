@@ -42,6 +42,14 @@ _WEBSITES = {
     "youtube": "youtube.com", "google": "google.com", "gmail": "mail.google.com", "github": "github.com",
     "chatgpt": "chatgpt.com", "whatsapp web": "web.whatsapp.com", "maps": "maps.google.com",
 }
+_NATIVE_TARGETS = {  # how Whisper often writes app and site names in Hindi / Telugu / Japanese
+    "गूगल": "google", "गूगल क्रोम": "chrome", "क्रोम": "chrome", "नोटपैड": "notepad", "यूट्यूब": "youtube",
+    "जीमेल": "gmail", "व्हाट्सएप": "whatsapp", "वॉट्सऐप": "whatsapp", "व्हाट्सऐप": "whatsapp", "कैलकुलेटर": "calculator",
+    "सेटिंग्स": "settings", "स्पॉटिफाई": "spotify", "गिटहब": "github", "पेंट": "paint", "एज": "edge",
+    "గూగుల్": "google", "క్రోమ్": "chrome", "యూట్యూబ్": "youtube", "నోట్‌ప్యాడ్": "notepad", "వాట్సాప్": "whatsapp",
+    "グーグル": "google", "クローム": "chrome", "ユーチューブ": "youtube", "メモ帳": "notepad", "電卓": "calculator",
+    "設定": "settings", "ラインズ": "settings", "ワッツアップ": "whatsapp",
+}
 _NUMBER_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
     "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "forty five": 45,
@@ -101,6 +109,7 @@ _FILE_LIKE = {e.lstrip(".") for e in BLOCKED_EXTENSIONS | TEXT_EXTENSIONS | OPEN
 
 def _clean(text: str) -> str:
     out = (text or "").casefold().strip()
+    out = re.sub(r"\.+(?=\s|$)", " ", out)  # "open google." -> "open google" (but "github.com" keeps its dot)
     out = _PUNCT_RE.sub(" ", out)
     out = re.sub(r"\s+", " ", out).strip()
     out = _LEAD_RE.sub("", out).strip()
@@ -135,12 +144,39 @@ def _duration(amount: str, unit: str) -> str | None:
     return f"{text} {unit_name}"
 
 
+def _target(text: str) -> str:
+    text = _ARTICLE_RE.sub("", text.strip()).strip()
+    return _NATIVE_TARGETS.get(text, text)
+
+
 def _window_steps(tool: str, target: str) -> list[Step] | None:
-    target = _ARTICLE_RE.sub("", target).strip()
+    target = _target(target)
     if target in CURRENT_WINDOW_ALIASES:
         return [(tool, target)]
     key = resolve_app_key(target)
     return [(tool, key)] if key else None
+
+
+_CHAT_PATTERNS = [
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"^(?:open|show|go to|start) (?:my |the )?(?:whatsapp )?chat (?:with|of|for) (.+?)(?: on whatsapp)?$",
+        r"^(?:open|show|go to) (.+?)(?:'s|s'|\u2019s)? (?:whatsapp )?(?:chat|contact)(?: on whatsapp)?$",
+        r"^(?:open|show|go to) (?:the )?(?:whatsapp )?contact (.+?)(?: on whatsapp)?$",
+        r"^(?:open|show|go to) (.+?) on whatsapp$",
+        r"^whatsapp (?!web$)(.+)$",
+    )
+]
+
+
+def _chat_target(cleaned: str) -> str | None:
+    for pattern in _CHAT_PATTERNS:
+        m = pattern.match(cleaned)
+        if m:
+            name = m.group(1).strip()
+            if name and not resolve_app_key(name) and name not in {"web", "app", "desktop"}:
+                return name
+    return None
 
 
 def match(text: str) -> list[Step] | None:
@@ -174,11 +210,15 @@ def match(text: str) -> list[Step] | None:
     if m and not cleaned.startswith("search for files") and not resolve_app_key(m.group(1)):
         return [("search_google", m.group(1).strip())]
 
+    chat = _chat_target(cleaned)
+    if chat and "whatsapp_open_chat" in TOOL_TIERS:
+        return [("whatsapp_open_chat", chat)]
+
     for verbs, tool in ((OPEN_VERBS, "open"), (CLOSE_VERBS, "close")):
         target = _split_verb(cleaned, verbs)
         if target is None:
             continue
-        target = _ARTICLE_RE.sub("", target).strip()
+        target = _target(target)
         if not target:
             return None
         if tool == "open":

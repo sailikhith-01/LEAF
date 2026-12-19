@@ -4,6 +4,7 @@ Flow: resolve a trusted recipient -> open a pre-filled draft (NEVER auto-sent) -
 only after an explicit "send" does LEAF press Enter, and only if WhatsApp is the front window.
 Numbers are never guessed: recipients come from your contacts file/env or an explicit +country-code number.
 """
+import difflib
 import json
 import os
 import re
@@ -55,43 +56,95 @@ def normalize_phone(raw: str) -> str | None:
     return digits
 
 
-def load_contacts() -> dict[str, str]:
-    """name -> digits, from contacts.json and/or LEAF_CONTACTS="mom=+91...;dad=+91..." (env wins)."""
-    contacts: dict[str, str] = {}
+_NO_CONTACTS_HELP = "Create contacts.json next to main.py, like {\"mom\": \"+919876543210\"}."
+
+
+def contacts_report() -> tuple[dict[str, str], dict[str, str], str | None]:
+    """(good, bad, file_problem). good: name -> digits. bad: name -> why it was ignored. Nothing is silently dropped."""
+    good: dict[str, str] = {}
+    bad: dict[str, str] = {}
+    file_problem: str | None = None
     try:
         with open(CONTACTS_FILE, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-        if isinstance(data, dict):
-            for name, number in data.items():
-                digits = normalize_phone(str(number))
-                if isinstance(name, str) and name.strip() and digits:
-                    contacts[name.strip().lower()] = digits
-    except (OSError, ValueError):
-        pass
+    except FileNotFoundError:
+        data, file_problem = {}, f"I can't find your contacts file. {_NO_CONTACTS_HELP}"
+    except ValueError as exc:
+        data = {}
+        where = f" near line {exc.lineno}" if hasattr(exc, "lineno") else ""
+        file_problem = f"Your contacts.json isn't valid JSON{where}. Check commas and quotes."
+    except OSError:
+        data, file_problem = {}, "I couldn't read your contacts file."
+    if not isinstance(data, dict):
+        data, file_problem = {}, f"contacts.json should be a list of names and numbers. {_NO_CONTACTS_HELP}"
+    entries = list(data.items())
     for pair in (os.getenv("LEAF_CONTACTS") or "").split(";"):
         if "=" in pair:
-            name, number = pair.split("=", 1)
-            digits = normalize_phone(number)
-            if name.strip() and digits:
-                contacts[name.strip().lower()] = digits
-    return contacts
+            entries.append(tuple(pair.split("=", 1)))
+    for name, number in entries:
+        key = " ".join(str(name).strip().lower().split())
+        if not key:
+            continue
+        digits = normalize_phone(str(number))
+        if digits:
+            good[key] = digits
+        else:
+            bad[key] = f"The saved number for {key} needs a plus sign and country code, like plus 91 98765 43210."
+    if good:
+        file_problem = None
+    return good, bad, file_problem
 
 
-def resolve_recipient(text: str) -> tuple[str, str]:
-    """Return (digits, spoken_label). Exact contact match or explicit country-coded number only."""
-    clean = " ".join(sanitize_text(text or "", max_length=64).lower().split())
-    if clean.startswith("my "):
-        clean = clean[3:]
+def load_contacts() -> dict[str, str]:
+    """name -> digits, from contacts.json and/or LEAF_CONTACTS="mom=+91...;dad=+91..." (env wins)."""
+    return contacts_report()[0]
+
+
+_NAME_SUFFIX_RE = re.compile(r"\s+(?:on|in|via)\s+whatsapp$|\s+(?:chat|contact|messages?)$")
+
+
+def normalize_name(text: str) -> str:
+    """'My Mom's chat' -> 'mom'. Only removes filler words; it never changes which person was named."""
+    clean = " ".join(sanitize_text(text or "", max_length=64).lower().replace("\u2019", "'").split())
+    clean = re.sub(r"^(?:my|the)\s+", "", clean)
+    for _ in range(2):
+        clean = _NAME_SUFFIX_RE.sub("", clean).strip()
+    clean = re.sub(r"'s\b|'$", "", clean).strip()
+    return clean
+
+
+def resolve_recipient(text: str, fuzzy: bool = False) -> tuple[str, str]:
+    """Return (digits, spoken_label) from a SAVED contact or an explicit +country-code number. Never invents one.
+
+    Matching order: exact name -> explicit number -> one saved name that contains every word you said
+    ("Rahul" -> "Rahul Sharma"; several matches means it asks which) -> (open-chat only) a close spelling.
+    """
+    clean = normalize_name(text)
     contacts = load_contacts()
     if clean in contacts:
         return contacts[clean], clean.title()
     digits = normalize_phone(clean)
     if digits:
         return digits, f"the number ending in {digits[-4:]}"
-    raise WhatsAppError(
-        f"I don't have a saved number for {clean[:30] or 'that person'}. Add them to contacts.json, "
-        "or give me the full number with the country code."
-    )
+    words = set(clean.split())
+    if words:
+        matches = [name for name in contacts if words <= set(name.split())]
+        if len(matches) == 1:
+            return contacts[matches[0]], matches[0].title()
+        if len(matches) > 1:
+            raise WhatsAppError(f"I have several contacts matching {clean}: {', '.join(m.title() for m in matches[:4])}. Which one?")
+    if fuzzy and contacts:
+        close = difflib.get_close_matches(clean, list(contacts), n=1, cutoff=0.7)
+        if close:
+            return contacts[close[0]], close[0].title()
+    _, bad, file_problem = contacts_report()
+    for name, reason in bad.items():
+        if clean == name or (words and words <= set(name.split())):
+            raise WhatsAppError(reason)
+    unknown = f"I don't have a saved number for {clean[:30] or 'that person'}."
+    if file_problem:
+        raise WhatsAppError(f"{unknown} {file_problem}")
+    raise WhatsAppError(f"{unknown} Add them to contacts.json, or give me the full number with the country code.")
 
 
 def parse_request(arg: str) -> tuple[str, str]:
@@ -112,14 +165,16 @@ def build_url(digits: str, message: str = "", mode: str | None = None) -> str:
     return f"whatsapp://send?phone={digits}" + (f"&text={text}" if message else "")
 
 
-def _open_draft(digits: str, message: str) -> None:
+def _open_draft(digits: str, message: str) -> str:
+    """Open WhatsApp on a chat. Returns "desktop" (the app) or "web" (the browser link, used as a fallback)."""
     if WHATSAPP_MODE != "web":
         try:
             os.startfile(build_url(digits, message, "desktop"))  # type: ignore[attr-defined]
-            return
+            return "desktop"
         except (OSError, AttributeError):
             pass  # WhatsApp desktop isn't installed: fall back to the web link
     webbrowser.open(build_url(digits, message, "web"), new=2)
+    return "web"
 
 
 def has_staged_message() -> bool:
@@ -220,13 +275,15 @@ def parse_call_keys(spec: str) -> list[int] | None:
 def open_whatsapp_chat(arg: str) -> str:
     """Open an existing chat (no text, nothing is sent)."""
     try:
-        digits, label = resolve_recipient(arg)
+        digits, label = resolve_recipient(arg, fuzzy=True)
     except WhatsAppError as exc:
         return str(exc)
     try:
-        _open_draft(digits, "")
+        channel = _open_draft(digits, "")
     except Exception:
         return "I couldn't open WhatsApp."
+    if channel == "web":
+        return f"Opened your chat with {label} in the browser, because the WhatsApp app didn't respond. Click Continue to chat if you see it."
     return f"Opened your chat with {label}."
 
 
